@@ -1,4 +1,4 @@
-import { api, ticker } from "./util.js";
+import { api, clockKnown, serverNow, ticker } from "./util.js";
 import { state, throughDate } from "./state.js";
 import { onLiveBars, onLiveQuotes, watchBars, watchLive } from "./live.js";
 
@@ -159,6 +159,10 @@ function bucketOf(shifted, seconds) {
 // The daily payload's facts about the stock, for the chart's title and info table.
 const META = ["symbol", "company", "industry", "sector", "market_cap", "adr20", "adv20"];
 
+// Seconds now by the server's clock: bars are placed by it, and a wrong computer clock would put
+// live prices in the wrong bar (or none) and drop the stream's minutes as already loaded.
+const nowSeconds = () => serverNow().getTime() / 1000;
+
 // An intraday chart's bars. The forming bar is made of the stream's finished minutes in it
 // (`done`) plus, since the last of those, the live quote: high, low and last trade, and the
 // volume traded since (from the day's running total).
@@ -179,7 +183,7 @@ class IntradaySeries {
 
   load() {
     // A series nobody kept live may have missed finished bars: reload (the store answers fast).
-    const stale = !this.listeners.size && Date.now() / 1000 - this.loadedAt > REFRESH_SECONDS;
+    const stale = !this.listeners.size && nowSeconds() - this.loadedAt > REFRESH_SECONDS;
     if (!this.promise || (this.data && stale)) {
       const params = new URLSearchParams({ symbol: this.symbol, interval: this.interval, count: this.count, extended: this.extended });
       const daily = series(this.symbol, { interval: "1D", count: CHART_BARS.D }).load().catch(() => null);
@@ -187,7 +191,7 @@ class IntradaySeries {
         const meta = day ? Object.fromEntries(META.map((key) => [key, day[key]])) : { symbol: this.symbol };
         const bars = raw.bars.map((bar) => ({ ...bar, t: bar.time, time: etShift(bar.time) }));
         this.data = { ...meta, interval: this.interval, intraday: true, extended: this.extended, bars };
-        this.loadedAt = Date.now() / 1000;
+        this.loadedAt = nowSeconds();
         this.forming.clear();
         catchUp(this);
         return this.data;
@@ -248,7 +252,8 @@ class IntradaySeries {
   quote(quote) {
     const price = quote.trade ?? quote.last;
     const volume = quote.volume ?? quote.pre_volume; // before the open, the day's total is pre-market
-    const bucket = this.bucket(Date.now() / 1000);
+    if (!clockKnown()) return; // the next quote is moments away
+    const bucket = this.bucket(nowSeconds());
     if (bucket == null || price == null) return;
     const forming = this.formingFor(bucket);
     if (!forming) return;

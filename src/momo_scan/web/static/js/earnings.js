@@ -1,4 +1,4 @@
-import { api, escapeHtml, fmtBig, fmtPct, store, ticker } from "./util.js";
+import { api, escapeHtml, fmtBig, fmtPct, serverNow, store, ticker } from "./util.js";
 import * as LC from "./engine/index.js";
 
 const DAY = 86400000;
@@ -62,7 +62,7 @@ const stamp = (day) => at(day).toLocaleDateString("en-US", { month: "short", day
 const epsText = (value) => value == null ? "—" : value.toFixed(value !== 0 && Math.abs(value) < .01 ? 4 : 2);
 const caches = new Map();
 
-export const todayET = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+export const todayET = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(serverNow());
 
 export function loadFundamentals(symbol, asof, nextAsOf = asof) {
   const key = `${ticker(symbol)}:${asof}:${nextAsOf}`;

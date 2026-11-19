@@ -1,5 +1,24 @@
 export const $ = (id) => document.getElementById(id);
 
+// The time, by the server's clock: a computer's own clock can be wrong, and the market's
+// sessions must not depend on it. The server's Date header sets the offset (to the second).
+let clockOffset = 0;
+let clockTried = false;
+export const serverNow = () => new Date(Date.now() + clockOffset);
+// False until the first sync has answered (or failed): a live bar placed by time waits for it.
+export const clockKnown = () => clockTried;
+export async function syncClock() {
+  try {
+    const sent = Date.now();
+    const response = await fetch("/api/health", { cache: "no-store" });
+    const date = Date.parse(response.headers.get("date"));
+    if (!Number.isNaN(date)) clockOffset = date + 500 - (sent + Date.now()) / 2;
+  } catch {}
+  clockTried = true;
+}
+syncClock();
+setInterval(syncClock, 600_000);
+
 export const store = {
   get: (key, fallback) => {
     try { const v = localStorage.getItem("momo." + key); return v === null ? fallback : JSON.parse(v); }

@@ -1,4 +1,4 @@
-import { $, api, ticker, toast } from "./util.js";
+import { $, api, serverNow, ticker, toast } from "./util.js";
 
 // Live prices. One socket per tab to the momo server, which holds the one upstream feed
 // (Schwab, or SIM while building). Parts of the app say which symbols they show with
@@ -186,11 +186,11 @@ function setStatus(next) {
 // ---------- extended hours ----------
 
 function easternNow() {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
     timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
     hour: "2-digit", minute: "2-digit", hourCycle: "h23", weekday: "short",
-  }).formatToParts(new Date()).map((part) => [part.type, part.value]));
-  return { ...parts, minutes: Number(parts.hour) * 60 + Number(parts.minute) };
+  }).formatToParts(serverNow()).map((part) => [part.type, part.value]));
+  return { ...parts, minutes: (Number(parts.hour) % 24) * 60 + Number(parts.minute) };
 }
 
 // The trading session now, by the exchange's clock: "pre" (4:00-9:30 ET), "regular", "post"
@@ -238,7 +238,12 @@ let sessionKey = "";
 export const onSessionChange = (fn) => sessionListeners.push(fn);
 setInterval(() => {
   const key = `${marketSession()}/${buzzSession()}`;
-  if (sessionKey && key !== sessionKey) for (const fn of sessionListeners) fn();
+  if (sessionKey && key !== sessionKey) {
+    // One listener failing must not leave the rest (a chart's extended-hours line) stale.
+    for (const fn of sessionListeners) {
+      try { fn(); } catch (error) { console.error(error); }
+    }
+  }
   sessionKey = key;
 }, 20_000);
 
@@ -250,7 +255,7 @@ export function sessionDone(day) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
     hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-  }).formatToParts(new Date()).map((part) => [part.type, part.value]));
+  }).formatToParts(serverNow()).map((part) => [part.type, part.value]));
   if (`${parts.year}-${parts.month}-${parts.day}` !== day) return 1; // a finished session
   const minutes = Number(parts.hour) * 60 + Number(parts.minute) - (9 * 60 + 30);
   return Math.min(1, Math.max(15, minutes) / SESSION_MINUTES);
