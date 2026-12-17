@@ -26,6 +26,7 @@ const HIT_PX = 5; // how near the pointer must be to grab a line
 let alerts = [];
 let hover = null; // the crosshair's price on the active chart, for ⌥A
 let onOpenSymbol = () => {};
+let onShowAlerts = () => {};
 const allowed = () => Boolean(state.me.live);
 
 const condition = (alert) => `${DIRECTIONS[alert.direction]} ${fmtPrice(alert.price)}`;
@@ -431,21 +432,47 @@ function fired(list) {
   changed();
 }
 
-// A card in the charts' corner per alert, until closed; clicking it opens the chart.
+// A card per fired alert at the top right, until closed, newest first: View (or the card) opens
+// the chart. Past four, the rest wait behind a count that opens the Alerts panel.
+const SHOWN = 4;
+let cards = []; // the fired alerts not yet closed
+
 function card(alert) {
-  const stack = $("alert-cards");
+  cards.unshift({ alert, el: cardFor(alert) });
+  stackCards();
+}
+
+function cardFor(alert) {
   const el = document.createElement("div");
   el.className = "alert-card";
   el.style.setProperty("--alert", alertPrefs.color);
-  el.innerHTML = `<i class="alert-bell"></i><div><b>${escapeHtml(ticker(alert.symbol))}</b> ${escapeHtml(condition(alert).toLowerCase())}` +
-    `<em>Last ${fmtPrice(alert.fired_price)} · ${when(alert.fired_at)}</em>` +
-    (alert.note ? `<span>${escapeHtml(alert.note)}</span>` : "") + `</div><button class="alert-x" title="Close" aria-label="Close">×</button>`;
+  const below = alert.direction === "down" || (alert.direction === "cross" && alert.fired_price < alert.price);
+  el.title = `${condition(alert)} · fired ${when(alert.fired_at)}`;
+  el.innerHTML = `<i class="alert-bell"></i><div><b>${escapeHtml(ticker(alert.symbol))} ${below ? "&lt;" : "&gt;"} ${fmtPrice(alert.price)}` +
+    ` · now ${fmtPrice(alert.fired_price)}</b>${alert.note ? `<span>${escapeHtml(alert.note)}</span>` : ""}</div>` +
+    `<button class="alert-view">View</button><button class="alert-x" title="Close" aria-label="Close">×</button>`;
   el.addEventListener("click", (event) => {
     if (!event.target.closest(".alert-x")) onOpenSymbol(alert.symbol);
-    el.remove();
+    cards = cards.filter((each) => each.el !== el);
+    stackCards();
   });
-  stack.prepend(el);
-  while (stack.children.length > 4) stack.lastChild.remove();
+  return el;
+}
+
+// Only what changed moves, so the cards already up don't replay their entrance.
+function stackCards() {
+  const stack = $("alert-cards");
+  const shown = cards.slice(0, SHOWN).map((each) => each.el);
+  for (const el of [...stack.children]) if (!shown.includes(el)) el.remove();
+  shown.forEach((el, i) => { if (stack.children[i] !== el) stack.insertBefore(el, stack.children[i] || null); });
+  if (cards.length <= SHOWN) return;
+  const more = Object.assign(document.createElement("button"), { className: "alert-more", textContent: `${cards.length} notifications · view all` });
+  more.addEventListener("click", () => {
+    cards = [];
+    stackCards();
+    onShowAlerts();
+  });
+  stack.append(more);
 }
 
 // ---------- the panel ----------
@@ -491,9 +518,10 @@ export function alertsShown() {
   markSeen(alerts.filter((alert) => alert.status === "triggered" || !alert.seen));
 }
 
-export function bindAlerts({ openSymbol }) {
+export function bindAlerts({ openSymbol, showAlerts }) {
   onOpenSymbol = openSymbol;
-  document.body.append(Object.assign(document.createElement("div"), { id: "alert-cards" })); // bottom left of the page
+  onShowAlerts = showAlerts;
+  $("charts").append(Object.assign(document.createElement("div"), { id: "alert-cards" })); // top right of the charts
   editor = Object.assign(document.createElement("form"), { className: "dlg alert-editor", hidden: true });
   editor.setAttribute("role", "dialog");
   editor.setAttribute("aria-label", "Price alert");

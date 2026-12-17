@@ -29,7 +29,7 @@ import {
 import { armMeasure, bindMeasure } from "./measure.js";
 import { bindDrawbar } from "./drawbar.js";
 import { bindTooltips } from "./tooltip.js";
-import { applyRails, bindRails, showScreener } from "./rails.js";
+import { applyRails, bindRails, showAlerts, showScreener } from "./rails.js";
 import { bindReplay, exitReplay, replayDay, replayKey, replayOptions, startReplay } from "./replay.js";
 import { bindAlerts, loadAlerts, newAlert } from "./alerts.js";
 import { bindDesktop } from "./desktop.js";
@@ -646,7 +646,8 @@ bindScreener();
 bindIndustry();
 bindRails();
 bindReplay({ redraw: redrawCharts, onDay: replayMoved });
-bindAlerts({ openSymbol: (symbol) => { if (state.mode !== "chart") setMode("chart").then(() => openSymbol(symbol)); else openSymbol(symbol); } });
+const showChartThen = (act) => { if (state.mode !== "chart") setMode("chart").then(act); else act(); };
+bindAlerts({ openSymbol: (symbol) => showChartThen(() => openSymbol(symbol)), showAlerts: () => showChartThen(showAlerts) });
 bindChartSettings();
 bindDrawbar();
 bindTooltips();

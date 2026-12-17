@@ -30,6 +30,8 @@ export function setPanels(next) {
   applyRails();
 }
 
+export const showAlerts = () => setRight("alerts");
+
 // Show the screener wherever it lives: docked, as the right panel; floating, as its window.
 export function showScreener() {
   if (!inChart()) return;

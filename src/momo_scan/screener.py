@@ -19,8 +19,13 @@ from momo_scan.models import Bar
 BARS_NEEDED = 260
 MIN_BARS = 64
 LIMIT = 500
+BENCHMARK = "SPY"  # the RS line is a stock's close over this one's
+RS_SESSIONS = 63
+GROUP_MIN_DVOL = 10.0  # $M a day: the stocks a group's breadth counts, as in the Market window
+GROUP_MIN_MEMBERS = 4
 
-# key, label, kind. Numbers filter with >= and <=; flags are on or off; text matches a name.
+# key, label, kind. Numbers filter with >= and <=; flags are on or off; text contains a name,
+# or with op "not", doesn't.
 # Rules marked "any" form one OR group: a stock passes all the other rules and at least one of
 # those, like TC2000's "top 10% over 1M OR 3M OR 6M".
 FIELDS: list[dict[str, str]] = [
@@ -46,6 +51,10 @@ FIELDS: list[dict[str, str]] = [
     {"key": "d50", "label": "Above 50d avg %", "kind": "number"},
     {"key": "d200", "label": "Above 200d avg %", "kind": "number"},
     {"key": "range5", "label": "5-day range (ADRs)", "kind": "number"},
+    {"key": "range1", "label": "Day range (ADRs)", "kind": "number"},
+    {"key": "rs_high", "label": "RS line below 3M high %", "kind": "number"},
+    {"key": "group50", "label": "Industry above 50d %", "kind": "number"},
+    {"key": "theme50", "label": "Theme above 50d %", "kind": "number"},
     {"key": "run50", "label": "Days closing above 50d avg", "kind": "number"},
     {"key": "held20", "label": "Closes above 20d avg, last 3M %", "kind": "number"},
     {"key": "stack", "label": "10 > 20 > 50d averages", "kind": "flag"},
@@ -95,8 +104,24 @@ def _above(last: float, average: float | None) -> float | None:
     return None if not average else round(100.0 * (last / average - 1), 2)
 
 
-def readings(bars: list[Bar], meta: dict[str, Any], themes: list[str]) -> dict[str, Any] | None:
-    """One stock's row, or None without enough history."""
+def _rs_high(bars: list[Bar], benchmark: dict[int, float] | None) -> float | None:
+    """How far the RS line (close over the benchmark's close) sits under its high of the last
+    3 months, in percent; 0 at a new high."""
+
+    if not benchmark:
+        return None
+    line = [bar.c / benchmark[bar.t] for bar in bars[-RS_SESSIONS:] if benchmark.get(bar.t)]
+    if len(line) < RS_SESSIONS // 2 or bars[-1].t not in benchmark:
+        return None
+    return round(100.0 * (1 - line[-1] / max(line)), 2)
+
+
+def readings(
+    bars: list[Bar], meta: dict[str, Any], themes: list[str],
+    benchmark: dict[int, float] | None = None,
+) -> dict[str, Any] | None:
+    """One stock's row, or None without enough history. `benchmark` (session time to close)
+    gives the RS line."""
 
     if len(bars) < MIN_BARS:
         return None
@@ -147,6 +172,10 @@ def readings(bars: list[Bar], meta: dict[str, Any], themes: list[str]) -> dict[s
         "d50": _above(last.c, sma50),
         "d200": _above(last.c, _sma(closes, 200)),
         "range5": round(width / adr, 2) if adr else None,
+        # The last session's high to low: buying over the high with a stop under the low risks
+        # this many ADRs.
+        "range1": round(100.0 * (last.h - last.l) / last.c / adr, 2) if adr and last.c else None,
+        "rs_high": _rs_high(bars, benchmark),
         # Relentless leaders respect their averages for months: a streak above the 50-day, and
         # the 20-day held on most closes.
         "run50": _run(_closes_above(closes, 50, len(closes))),
@@ -160,13 +189,43 @@ def readings(bars: list[Bar], meta: dict[str, Any], themes: list[str]) -> dict[s
 def build_table(
     stocks: Iterable[tuple[dict[str, Any], list[Bar]]], themes: dict[str, list[str]]
 ) -> list[dict[str, Any]]:
+    stocks = list(stocks)
+    benchmark = next(
+        ({bar.t: bar.c for bar in bars} for meta, bars in stocks if meta["ticker"] == BENCHMARK),
+        None,
+    )
     rows = []
     for meta, bars in stocks:
-        row = readings(bars, meta, themes.get(meta["ticker"], []))
+        row = readings(bars, meta, themes.get(meta["ticker"], []), benchmark)
         if row:
             rows.append(row)
     _add_ranks(rows)
+    _add_groups(rows)
     return rows
+
+
+def _add_groups(rows: list[dict[str, Any]]) -> None:
+    """The share of each stock's industry, and of its strongest theme, above the 50-day: is
+    the group moving with it? Counts liquid common stocks only, and only groups of at least
+    four; others read None."""
+
+    def shares(groups_of: Any) -> dict[str, int]:
+        counts: dict[str, list[int]] = {}
+        for row in rows:
+            if row["etf"] or row["dvol"] < GROUP_MIN_DVOL or row["d50"] is None:
+                continue
+            for name in groups_of(row):
+                tally = counts.setdefault(name, [0, 0])
+                tally[0] += row["d50"] > 0
+                tally[1] += 1
+        return {name: round(100.0 * above / total)
+                for name, (above, total) in counts.items() if total >= GROUP_MIN_MEMBERS}
+
+    industries = shares(lambda row: [] if row["industry"] == "Unknown" else [row["industry"]])
+    themes = shares(lambda row: row["theme"])
+    for row in rows:
+        row["group50"] = industries.get(row["industry"])
+        row["theme50"] = max((themes[t] for t in row["theme"] if t in themes), default=None)
 
 
 def _add_ranks(rows: list[dict[str, Any]]) -> None:
@@ -242,7 +301,8 @@ def _passes(row: dict[str, Any], rule: dict[str, Any]) -> bool:
     if kind == "text":
         have = row.get(key)
         names = have if isinstance(have, list) else [have]
-        return any(str(value).lower() in str(name).lower() for name in names)
+        found = any(str(value).lower() in str(name).lower() for name in names)
+        return not found if rule.get("op") == "not" else found
     return False
 
 
@@ -263,6 +323,8 @@ def clean_rules(raw: Any) -> list[dict[str, Any]]:
             rule = {"field": item["field"], "value": bool(value)}
         elif isinstance(value, str) and value.strip():
             rule = {"field": item["field"], "value": value.strip()}
+            if item.get("op") == "not":
+                rule["op"] = "not"
         else:
             continue
         if item.get("any") is True:

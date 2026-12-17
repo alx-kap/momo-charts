@@ -1688,7 +1688,6 @@ table.th-table { table-layout: fixed; width: 100%; border-collapse: collapse; fo
 .sc-rule > * { flex: none; }
 .sc-rule select[data-part=field] { flex: 0 1 210px; width: 210px; min-width: 96px; }
 .sc-rule input[type=number], .sc-rule input[type=text] { flex: 0 1 100px; width: 100px; min-width: 48px; }
-.sc-has { color: var(--muted); font-size: 12px; }
 .sc-join { min-width: 34px; height: 22px; padding: 0 5px; white-space: nowrap; font-size: 11px; color: var(--muted); }
 .sc-join.any { color: var(--accent); border-color: var(--accent); }
 .sc-any { display: flex; flex-direction: column; gap: 6px; padding: 6px 8px 8px; margin-left: -9px;
@@ -1701,7 +1700,7 @@ table.th-table { table-layout: fixed; width: 100%; border-collapse: collapse; fo
 @container (max-width: 380px) {
   .sc-rule { flex-wrap: wrap; row-gap: 4px; }
   .sc-rule select[data-part=field], #screener .sc-rule .pick[data-part=field] { flex: 1 1 0; width: auto; }
-  .sc-rule > [data-part=op], .sc-rule > .sc-has { margin-left: 42px; }
+  .sc-rule > [data-part=op] { margin-left: 42px; }
   .sc-rule input[type=number], .sc-rule input[type=text] { flex: 1 1 0; width: auto; }
   .sc-any { align-self: stretch; }
 }
@@ -2141,16 +2140,21 @@ body.mode-chart.side-alerts #alerts-panel { display: flex; flex-direction: colum
 .alert-grid input:focus, .alert-grid .ae-pick:focus-visible { outline: none; border-color: var(--accent); }
 .alert-grid .ae-pick { display: flex; cursor: pointer; text-align: left; }
 .alert-grid .ae-pick:hover { border-color: var(--line-strong); }
-#alert-cards { position: fixed; left: 52px; bottom: 16px; z-index: 66; display: flex; flex-direction: column-reverse; gap: 8px; width: 290px; max-width: calc(100vw - 68px); pointer-events: none; }
-.alert-card { pointer-events: auto; display: flex; align-items: flex-start; gap: 10px; padding: 11px 10px 11px 12px; border: 1px solid var(--line); border-left: 3px solid var(--alert, var(--alert-c)); border-radius: var(--r-md); background: var(--panel); box-shadow: var(--shadow-menu); cursor: pointer; font-size: 13px; color: var(--text2); animation: alert-in 200ms cubic-bezier(.2, .7, .3, 1); }
-@keyframes alert-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
-.alert-card b { color: var(--text-hi); }
+#alert-cards { position: absolute; right: 8px; top: 8px; z-index: 66; display: flex; flex-direction: column; align-items: center; gap: 8px; width: 340px; max-width: calc(100% - 16px); pointer-events: none; }
+.alert-card { pointer-events: auto; position: relative; align-self: stretch; display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 8px 34px 8px 16px; cursor: pointer; font-size: 13px; color: var(--text-hi); animation: alert-in 200ms cubic-bezier(.2, .7, .3, 1); }
+@keyframes alert-in { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: none; } }
 .alert-card > div { flex: 1; min-width: 0; }
-.alert-card em, .alert-card span { display: block; margin-top: 3px; font-style: normal; font-size: 11px; color: var(--muted); }
-.alert-card span { color: var(--text2); }
-.alert-bell { flex: none; width: 16px; height: 16px; margin-top: 1px; background: var(--alert, var(--alert-c)); -webkit-mask: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15zM10 20.5a2.2 2.2 0 0 0 4 0z"/></svg>') center / contain no-repeat; mask: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15zM10 20.5a2.2 2.2 0 0 0 4 0z"/></svg>') center / contain no-repeat; }
-.alert-x { flex: none; width: 20px; height: 20px; padding: 0; border: none; background: transparent; color: var(--muted); font-size: 16px; line-height: 1; }
-.alert-x:hover { color: var(--text); }
+.alert-card b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.alert-card span { display: block; margin-top: 2px; font-size: 11px; color: var(--text2); }
+.alert-view { flex: none; height: 28px; padding: 0 10px; border: none; border-radius: var(--r-md); background: rgba(255, 255, 255, .1); color: var(--text-hi); font: 600 13px/1 inherit; cursor: pointer; }
+.alert-view:hover { background: rgba(255, 255, 255, .18); }
+.alert-more { pointer-events: auto; padding: 5px 12px; font-size: 12px; color: var(--text2); cursor: pointer; }
+.alert-more:hover { color: var(--text-hi); }
+.alert-bell { flex: none; width: 18px; height: 18px; background: var(--alert, var(--alert-c)); -webkit-mask: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15zM10 20.8a2.2 2.2 0 0 0 4 0"/></svg>') center / contain no-repeat; mask: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15zM10 20.8a2.2 2.2 0 0 0 4 0"/></svg>') center / contain no-repeat; }
+.alert-x { position: absolute; right: 8px; top: 50%; translate: 0 -50%; width: 22px; height: 22px; padding: 0; border: none; background: transparent; color: var(--muted); font-size: 17px; line-height: 1; opacity: 0; }
+.alert-card:hover .alert-x, .alert-x:focus-visible { opacity: 1; }
+.alert-x:hover { color: var(--text-hi); }
+@media (hover: none) { .alert-x { opacity: 1; } }
 #draw-toolbar button.icon.active { color: var(--alert-c); }
 
 /* The alert editor: a floating window over the charts, not a modal. */
@@ -2247,7 +2251,7 @@ body.mode-chart.side-alerts #alerts-panel { display: flex; flex-direction: colum
 .palette-card, .ss-card, .wlp, .help-card, .dlg, .cs-card, #interval-box, #sign-in-box,
 #iv-menu, .pick-menu, #ip, #layout-menu, #layouts-menu, #link-menu, #settings, #px-menu, .ctx-menu, #color-picker,
 #themes, #ib, #screener:not(.docked), #industry, #sc-presets, #sc-colmenu, #in-colmenu,
-#draw-bar, #draw-toolbar, .example-replay, #toast, .alert-card, .earnings-tip, .cot-tip, #wl-tray,
+#draw-bar, #draw-toolbar, .example-replay, #toast, .alert-card, .alert-more, .earnings-tip, .cot-tip, #wl-tray,
 .draw-position {
   --glass-tint: var(--glass-menu);
   --muted: #9aa1b0; --faint: #7a8190; --line: rgba(255, 255, 255, .08); --line-strong: rgba(255, 255, 255, .14);
@@ -2267,13 +2271,20 @@ body.mode-chart.side-alerts #alerts-panel { display: flex; flex-direction: colum
 .th-table thead th, #screener:not(.docked) .sc-colhead, #industry .sc-colhead { background: var(--glass-head); }
 /* Dense: small type, chart-side bars, and popups inside other glass (which can only blur that glass). */
 .draw-position, #ip, #color-picker, #sc-presets, #sc-colmenu, #in-colmenu, #draw-bar, #draw-toolbar,
-.example-replay, #toast, .alert-card, .earnings-tip, .cot-tip, #wl-tray {
+.example-replay, #toast, .earnings-tip, .cot-tip, #wl-tray {
   --glass-tint: var(--glass-dense);
   backdrop-filter: var(--glass-blur-dense); -webkit-backdrop-filter: var(--glass-blur-dense);
 }
 .draw-position { border-radius: var(--r-lg); box-shadow: var(--shadow-menu), var(--glass-edge); }
-#draw-bar, #draw-toolbar, .example-replay, #toast, .alert-card, .cot-tip { border-radius: var(--r-md); }
-.alert-card { border-left: 3px solid var(--alert, var(--alert-c)); }
+#draw-bar, #draw-toolbar, .example-replay, #toast, .cot-tip { border-radius: var(--r-md); }
+/* Alert cards are the clearest glass: a thin tint and a light sheen, so the chart shows through. */
+.alert-card, .alert-more { background: linear-gradient(160deg, rgba(255, 255, 255, .12), rgba(255, 255, 255, .035) 60%, rgba(255, 255, 255, .07)), var(--glass-tint); border-color: rgba(255, 255, 255, .16); border-radius: var(--r-xl); box-shadow: 0 8px 24px rgba(0, 0, 0, .35), inset 0 1px 0 rgba(255, 255, 255, .14); }
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  @media (prefers-reduced-transparency: no-preference) {
+    .alert-card, .alert-more { --glass-tint: rgba(28, 31, 40, .34); backdrop-filter: blur(14px) saturate(1.8); -webkit-backdrop-filter: blur(14px) saturate(1.8); }
+  }
+}
+.alert-more { border-radius: var(--r-pill); }
 #wl-tray { border-style: dashed; box-shadow: none; }
 /* The tooltip follows the mouse: no blur, and nearly solid so it reads over anything. */
 #tooltip { background: var(--glass-head); border-color: var(--glass-line); box-shadow: var(--shadow-menu), var(--glass-edge); }

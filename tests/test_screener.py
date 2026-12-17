@@ -70,6 +70,48 @@ def test_filters_and_sort() -> None:
     assert screen(table, [], "m1", desc=False)["rows"][0]["symbol"] == "NASDAQ:DOWN"
 
 
+def test_excludes_rule() -> None:
+    table = build_table(
+        [
+            (_meta("UP"), _bars([50 + n for n in range(120)])),
+            (_meta("DOWN", "Energy"), _bars([200 - n for n in range(120)])),
+        ],
+        {},
+    )
+    rules = clean_rules([{"field": "sector", "op": "not", "value": "energy"}])
+    assert rules == [{"field": "sector", "value": "energy", "op": "not"}]
+    assert [r["symbol"] for r in screen(table, rules)["rows"]] == ["NASDAQ:UP"]
+    # Any other op on text still means "contains".
+    assert screen(table, clean_rules([{"field": "sector", "op": ">=", "value": "energy"}]))[
+        "total"] == 1
+
+
+def test_day_range_and_rs_line() -> None:
+    spy = _bars([100.0] * 120)
+    # Leads SPY to the last day, then gives back 10%: 10% under the RS line's high.
+    leader = _bars([50 + n for n in range(119)] + [168 * 0.9])
+    table = build_table([({**_meta("SPY"), "etf": True}, spy), (_meta("LEAD"), leader)], {})
+    row = next(r for r in table if r["symbol"] == "NASDAQ:LEAD")
+    assert row["rs_high"] == 10.0
+    # A 4% day (high 1.02×, low 0.98× the close) on a 4% ADR is one ADR.
+    assert row["range1"] == round(4 / row["adr"], 2)
+    # Without SPY in the universe there is no RS line.
+    alone = build_table([(_meta("LEAD"), leader)], {})
+    assert alone[0]["rs_high"] is None
+
+
+def test_group_breadth() -> None:
+    up = _bars([50 + n for n in range(120)], volume=1e6)
+    down = _bars([200 - n for n in range(120)], volume=1e6)
+    stocks = [(_meta(f"U{n}"), up) for n in range(3)] + [(_meta("D"), down)]
+    table = build_table(stocks, {"U0": ["AI"], "U1": ["AI"], "U2": ["AI"], "D": ["AI", "Oil"]})
+    # Chips: three of four above the 50-day. AI the same; Oil has too few members to count.
+    assert {r["group50"] for r in table} == {75}
+    assert {r["theme50"] for r in table} == {75}
+    thin = build_table(stocks[:3], {})
+    assert {r["group50"] for r in thin} == {None} and {r["theme50"] for r in thin} == {None}
+
+
 def test_bad_rules_are_dropped() -> None:
     raw = [{"field": "nope", "value": 1}, {"field": "adr", "value": "x"}, "junk", {"field": "adr"}]
     assert clean_rules(raw) == []

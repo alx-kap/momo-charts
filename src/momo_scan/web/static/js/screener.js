@@ -82,6 +82,10 @@ export const COLUMNS = {
   run50: { label: "50d run", width: 62, title: "Sessions in a row closing above the 50-day average", html: (row) => (row.run50 == null ? "—" : `${row.run50}d`) },
   held20: { label: "Held 20d", width: 66, title: "Share of the last 63 closes above the 20-day average", html: (row) => (row.held20 == null ? "—" : `${row.held20}%`) },
   range5: { label: "5d range", width: 66, html: (row) => (row.range5 == null ? "—" : `${row.range5.toFixed(1)} ADR`) },
+  range1: { label: "Day range", width: 70, title: "The last session's high to low: the risk of buying over the high with a stop under the low", html: (row) => (row.range1 == null ? "—" : `${row.range1.toFixed(1)} ADR`) },
+  rs_high: { label: "RS off high", width: 74, title: "The RS line (close over SPY's) below its high of the last 3 months; 0% at a new high", html: (row) => (row.rs_high == null ? "—" : row.rs_high < 0.05 ? "0%" : `−${row.rs_high.toFixed(1)}%`) },
+  group50: { label: "Ind >50d", width: 66, title: "Share of the industry's liquid stocks above their 50-day average", html: (row) => (row.group50 == null ? "—" : `${row.group50}%`) },
+  theme50: { label: "Theme >50d", width: 76, title: "Share of the stock's strongest theme above their 50-day average", html: (row) => (row.theme50 == null ? "—" : `${row.theme50}%`) },
   name: { label: "Name", width: 170, text: true, html: text("name") },
   sector: { label: "Sector", width: 130, text: true, html: text("sector") },
   industry: { label: "Industry", width: 170, text: true, html: text("industry") },
@@ -177,9 +181,9 @@ const fieldOf = (key) => fields.find((f) => f.key === key);
 const FIELD_GROUPS = [
   ["Price and volume", ["price", "chg", "gap", "adr", "dvol", "dvol1", "vol", "rvol"]],
   ["Performance", ["w1", "m1", "m3", "m6", "m1_rank", "m3_rank", "m6_rank"]],
-  ["Trend and averages", ["stack", "d10", "d20", "d50", "d200", "run50", "held20", "range5", "new_high", "from_high", "from_low"]],
+  ["Trend and averages", ["stack", "d10", "d20", "d50", "d200", "run50", "held20", "range5", "range1", "rs_high", "new_high", "from_high", "from_low"]],
   ["Fundamentals", ["earnings_days", "eps_yoy_pct", "revenue_yoy_pct", "eps_annual_yoy_pct", "net_margin_pct", "eps_acceleration"]],
-  ["Sector and theme", ["sector", "industry", "theme"]],
+  ["Sector and theme", ["sector", "industry", "theme", "group50", "theme50"]],
 ];
 const fieldGroups = () => {
   const groups = FIELD_GROUPS.map(([label, keys]) => ({ label, items: keys.map(fieldOf).filter(Boolean).map((f) => ({ value: f.key, label: f.label })) }));
@@ -188,6 +192,7 @@ const fieldGroups = () => {
   return other.length ? [...groups, { label: "Other", items: other }] : groups;
 };
 const OPS = [{ value: ">=", label: "at least" }, { value: "<=", label: "at most" }];
+const TEXT_OPS = [{ value: "has", label: "contains" }, { value: "not", label: "excludes" }];
 const YES_NO = [{ value: "true", label: "yes" }, { value: "false", label: "no" }];
 const pickButton = (part, value, label, extra = "") =>
   `<button type="button" class="pick ${extra}" data-part="${part}" data-value="${escapeHtml(String(value))}"><span>${escapeHtml(label)}</span><i aria-hidden="true">▾</i></button>`;
@@ -202,7 +207,7 @@ function ruleHtml(rule, index) {
     value = pickButton("value", rule.value ? "true" : "false", rule.value ? "yes" : "no");
   } else {
     const list = rule.field === "sector" ? `list="sc-sectors"` : "";
-    value = `<span class="sc-has">contains</span><input data-part="value" type="text" ${list} value="${escapeHtml(rule.value ?? "")}" placeholder="${rule.field === "theme" ? "e.g. AI" : "type a name"}">`;
+    value = pickButton("op", rule.op === "not" ? "not" : "has", rule.op === "not" ? "excludes" : "contains") + `<input data-part="value" type="text" ${list} value="${escapeHtml(rule.value ?? "")}" placeholder="${rule.field === "theme" ? "e.g. AI" : "type a name"}">`;
   }
   const join = `<button class="sc-join${rule.any ? " any" : ""}" data-part="any" title="and: every stock must pass this filter. or: a stock must pass at least one of the &quot;or&quot; filters.">${rule.any ? "or" : "and"}</button>`;
   return `<div class="sc-rule" data-index="${index}">${join}${pickButton("field", rule.field, fieldOf(rule.field)?.label || rule.field)}${value}<button class="icon" data-part="remove" title="Remove filter">×</button></div>`;
@@ -653,7 +658,10 @@ export function bindScreener() {
       return changed(true);
     }
     const kind = fieldOf(rule.field)?.kind;
-    if (part === "op") rule.op = value;
+    if (part === "op" && kind === "text") {
+      if (value === "not") rule.op = "not";
+      else delete rule.op;
+    } else if (part === "op") rule.op = value;
     else if (kind === "number") {
       if (value === "") return;
       rule.value = Number(value);
@@ -674,7 +682,7 @@ export function bindScreener() {
       const kind = fieldOf(rules[Number(trigger.closest(".sc-rule").dataset.index)]?.field)?.kind;
       const chosen = await pickOption(trigger, part === "field"
         ? { groups: fieldGroups(), current: trigger.dataset.value, search: true }
-        : { groups: [{ items: part === "op" ? OPS : YES_NO }], current: trigger.dataset.value });
+        : { groups: [{ items: part !== "op" ? YES_NO : kind === "text" ? TEXT_OPS : OPS }], current: trigger.dataset.value });
       if (chosen !== null && kind !== undefined && chosen !== trigger.dataset.value) setPart(trigger.closest(".sc-rule"), part, chosen);
       return;
     }
