@@ -68,6 +68,22 @@ function prefsChanged(stamp = true) {
   }, 600);
 }
 
+// This browser's saved lists, layouts and settings belong to the account that saved them. A
+// different account signing in here (a shared computer) starts clean and loads its own from
+// the server, instead of syncing the last account's up as its own.
+async function claimBrowser() {
+  try {
+    const response = await fetch("/api/me");
+    if (!response.ok) return;
+    const { id } = await response.json();
+    const owner = localStorage.getItem("momo.account");
+    if (owner && JSON.parse(owner) !== id) {
+      for (const key of Object.keys(localStorage)) if (key.startsWith("momo.")) localStorage.removeItem(key);
+    }
+    localStorage.setItem("momo.account", JSON.stringify(id));
+  } catch {}
+}
+
 async function loadPrefs() {
   try {
     const timeout = new Promise((resolve) => setTimeout(resolve, 1500, null));
@@ -130,4 +146,5 @@ export function typing(target) {
 // Tags are stored lowercase; show the acronyms properly.
 export const tagLabel = (tag) => tag.replace(/\bmas\b/g, "MAs").replace(/\b(rs|ma|adr|ep)\b/g, (m) => m.toUpperCase());
 
+await claimBrowser();
 await loadPrefs();

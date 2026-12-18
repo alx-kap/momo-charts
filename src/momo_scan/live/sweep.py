@@ -23,6 +23,7 @@ SWEEP_SECONDS = 15.0  # pause between sweeps, so a slow round never overlaps the
 MIN_DVOL = 1.0  # $M traded a day (20-day average) below which a stock isn't swept
 LEASE_SECONDS = 60.0  # the sweep stops this long after the last screen that wanted it
 BATCH = 500
+STALE_ROUNDS = 3
 
 
 class MarketSweep:
@@ -34,6 +35,7 @@ class MarketSweep:
         self.min_dvol = min_dvol
         self.symbols: list[str] = []
         self.quotes: dict[str, Quote] = {}
+        self._heard: dict[str, float] = {}  # when each quote last came back from a sweep
         self.stamp: float | None = None  # when the last full sweep finished
         self.error: str | None = None
         self._lease = 0.0
@@ -82,8 +84,15 @@ class MarketSweep:
             while time.monotonic() < self._lease:
                 try:
                     found = await self.provider.sweep(list(self.symbols))
+                    now = time.time()
                     self.quotes.update({quote.symbol: quote for quote in found})
-                    self.stamp = time.time()
+                    self._heard.update({quote.symbol: now for quote in found})
+                    # A symbol the last few sweeps left out is no longer a live price.
+                    stale = now - STALE_ROUNDS * self.seconds
+                    for symbol in [s for s, at in self._heard.items() if at < stale]:
+                        self.quotes.pop(symbol, None)
+                        del self._heard[symbol]
+                    self.stamp = now
                     self.error = None
                 except asyncio.CancelledError:
                     raise
@@ -95,4 +104,5 @@ class MarketSweep:
         finally:
             # Prices nobody is refreshing must not pass for live ones.
             self.quotes.clear()
+            self._heard.clear()
             self.stamp = None

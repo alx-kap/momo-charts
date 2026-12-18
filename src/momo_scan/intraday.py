@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from momo_scan.live.base import MARKET_TZ
+from momo_scan.sessions import session_minutes
 
 Row = tuple[int, float, float, float, float, float]  # t, open, high, low, close, volume
 log = logging.getLogger(__name__)
@@ -125,8 +126,12 @@ def minute_of_day(t: int) -> int:
 
 
 def in_session(t: int, extended: bool) -> bool:
-    low, high = EXTENDED if extended else REGULAR
-    return low <= minute_of_day(t) < high
+    local = datetime.fromtimestamp(t, MARKET_TZ)
+    hours = session_minutes(local.date())  # shut on holidays; 1 p.m. closes end early
+    if hours is None:
+        return False
+    low, high = EXTENDED if extended else hours
+    return low <= local.hour * 60 + local.minute < high
 
 
 def bucket_start(t: int, size_minutes: int) -> int:

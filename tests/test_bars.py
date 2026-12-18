@@ -4,6 +4,7 @@ import asyncio
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from momo_scan.bars import (
@@ -260,3 +261,38 @@ def test_first_run_takes_schwab_keys_in_the_app(tmp_path: Path) -> None:
     settings = load_live_settings(path)
     assert settings["provider"] == "schwab"
     assert settings["schwab"] == {**keys, "callback_url": "https://127.0.0.1:8182"}
+
+
+async def test_a_sweep_cut_short_after_spy_is_finished_next_run(tmp_path: Path) -> None:
+    store = store_with(tmp_path)
+    store.save_bars("SPY", rows(SESSIONS[:-1], 600), full=True)
+    store.save_bars("AAPL", rows(SESSIONS[:-1], 200), full=True)
+    friday = SESSIONS[-1]
+    feed = FakeFeed({"SPY": rows(SESSIONS, 600), "AAPL": rows(SESSIONS, 200)})
+
+    async def timeout(tickers: list[str]) -> list[Quote]:
+        raise TimeoutError
+
+    with pytest.raises(TimeoutError):
+        await BarFiller(store, feed.history, timeout, now=lambda: at(friday, 17)).daily_update()
+    assert store.latest_session() == friday and store.tracked()["AAPL"][0] < friday.isoformat()
+    feed.quotes = [Quote("AAPL", last=201, day=friday, time=0, open=200, high=202, low=199,
+                         volume=5e6, prev_close=200)]
+    later = BarFiller(store, feed.history, feed.sweep, now=lambda: at(friday, 18))
+    await later.daily_update()
+    assert store.tracked()["AAPL"][0] == friday.isoformat()
+    store.close()
+
+
+async def test_a_true_up_on_a_new_price_scale_refetches_the_history(tmp_path: Path) -> None:
+    store = store_with(tmp_path)
+    store.save_bars("SPY", rows(SESSIONS, 600), full=True)
+    store.save_bars("AAPL", rows(SESSIONS, 100), full=True)
+    store.set_meta("swept", SESSIONS[-1].isoformat())
+    feed = FakeFeed({"SPY": rows(SESSIONS, 600), "AAPL": rows(SESSIONS, 50)})  # split 2-for-1
+    saturday = SESSIONS[-1] + timedelta(days=1)
+    await BarFiller(store, feed.history, feed.sweep, now=lambda: at(saturday, 10)).daily_update()
+    closes = {row[0] for row in store.db.execute("SELECT close FROM ohlcv WHERE ticker='AAPL'")}
+    assert closes == {100}  # not half old scale, half new
+    assert "AAPL" in store.backfill_queue(10)
+    store.close()

@@ -60,17 +60,22 @@ class Storage:
             existing = {
                 row["name"] for row in self.connection.execute(f"PRAGMA table_info({table})")
             }
-            if "user_id" in existing:
+            # A copy cut short leaves the old table behind: finish it on the next open.
+            stranded = self.connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (f"{table}_old",)
+            ).fetchone()
+            if "user_id" in existing and not stranded:
                 continue
-            # The old table survives under a new name until its rows are copied. Rows are
-            # copied as they are, so foreign keys aren't re-checked on the way.
-            self.connection.execute(f"ALTER TABLE {table} RENAME TO {table}_old")
+            if not stranded:
+                # The old table survives under a new name until its rows are copied. Rows are
+                # copied as they are, so foreign keys aren't re-checked on the way.
+                self.connection.execute(f"ALTER TABLE {table} RENAME TO {table}_old")
             self.connection.executescript(SCHEMA)  # turns foreign keys on, so switch after
             self.connection.execute("PRAGMA foreign_keys=OFF")
             try:
                 with self.connection:
                     self.connection.execute(
-                        f"INSERT INTO {table}(user_id, {columns}) "
+                        f"INSERT OR IGNORE INTO {table}(user_id, {columns}) "
                         f"SELECT '{OWNER}', {columns} FROM {table}_old"
                     )
                     self.connection.execute(f"DROP TABLE {table}_old")

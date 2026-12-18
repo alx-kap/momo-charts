@@ -116,6 +116,7 @@ function createPane(root, { side, owner, settings, info = true }) {
   let replayInfo = null; // Bar Replay: the daily series through the replay day (ADR, $ volume)
   let volumeAvg = [];
   let benchmark = { key: null, bars: [] };
+  let replayBenchmark = null; // Bar Replay: SPY with its unfinished period cut to the replay day
   let chartInfo = {};
   let lastCard = null;
   let currentThrough = null; // the date the chart's bars run through
@@ -439,7 +440,7 @@ function createPane(root, { side, owner, settings, info = true }) {
 
   function computeSeries() {
     if (!fullBars.length) return;
-    const ctx = { benchmark: benchmark.bars };
+    const ctx = { benchmark: replayBenchmark || benchmark.bars };
     const results = new Map();
     for (const item of plots) {
       if (!results.has(item.ind.id)) results.set(item.ind.id, item.def.compute(fullBars, item.ind.params, ctx));
@@ -1156,7 +1157,7 @@ function createPane(root, { side, owner, settings, info = true }) {
 
   function applyMarkers() {
     if (view.markers) callouts = view.markers;
-    else if (state.mode === "review" && state.followThrough && state.deck && !state.adhoc) {
+    else if (state.mode === "review" && state.deck && !state.adhoc && !throughDate()) {
       callouts = [{ time: state.deck.as_of, position: "aboveBar", color: "#5b9cff", text: "scan" }];
     } else callouts = [];
     scheduleCallouts();
@@ -1200,6 +1201,7 @@ function createPane(root, { side, owner, settings, info = true }) {
     if (replay) cut = cutIndex(bars, options.replayFrom);
     else if (options.replayFrom) cut = bars.reduce((last, bar, i) => (bar.time <= options.replayFrom ? i : last), bars.length - 1);
     realBars = bars;
+    replayBenchmark = null;
     fullBars = replay && cut >= 0 ? await partPeriod(bars, cut, options.replayFrom, interval, data) : bars;
     if (token !== loadToken) return;
     lastData = data;
@@ -1307,16 +1309,41 @@ function createPane(root, { side, owner, settings, info = true }) {
 
   // A week or month the replay day falls inside has sessions still to come: its bar is swapped
   // for the period so far, as the server builds it through that day.
+  // Bar Replay inside an unfinished period (a week, a month, a 2D pair): the period's bar as it
+  // stood that day, built from the daily bars through it. SPY's matching bar is cut the same
+  // way for the RS line. If the days can't be had, the bar shows only its open: never the rest.
   async function partPeriod(bars, cut, day, interval, data) {
-    if (!/[WM]$/.test(interval)) return bars;
+    replayBenchmark = null;
+    if (interval === "1D" || isIntraday(interval)) return bars;
     const next = bars[cut + 1];
     const unfinished = next ? sessionsBetween(day, next.time) > 1 : sessionsBetween(day, data.last_day) > 0;
     if (!unfinished) return bars;
+    const start = bars[cut].time;
+    const [part, spy] = await Promise.all([
+      partialBar(data.symbol, start, day),
+      needsBenchmark(interval) ? partialBar(BENCHMARK, start, day) : null,
+    ]);
+    if (needsBenchmark(interval)) {
+      replayBenchmark = benchmark.bars.flatMap((bar) => (bar.time !== start ? [bar] : spy ? [spy] : []));
+    }
+    const open = bars[cut].open;
+    const shown = part || { ...bars[cut], high: open, low: open, close: open, volume: 0 };
+    return bars.map((bar, i) => (i === cut ? shown : bar));
+  }
+
+  async function partialBar(symbol, start, day) {
     try {
-      const part = (await series(data.symbol, { through: day, interval, count: 20 }).load()).bars.at(-1);
-      return part && part.time === bars[cut].time ? bars.map((bar, i) => (i === cut ? part : bar)) : bars;
+      const count = Math.max(20, sessionsBetween(start, day) + 5);
+      const days = (await series(symbol, { through: day, interval: "1D", count }).load()).bars
+        .filter((bar) => bar.time >= start && bar.time <= day);
+      if (!days.length) return null;
+      return {
+        time: start, open: days[0].open, close: days.at(-1).close,
+        high: Math.max(...days.map((bar) => bar.high)), low: Math.min(...days.map((bar) => bar.low)),
+        volume: days.reduce((sum, bar) => sum + bar.volume, 0),
+      };
     } catch {
-      return bars;
+      return null;
     }
   }
 
@@ -1733,7 +1760,8 @@ function createPane(root, { side, owner, settings, info = true }) {
     const canvas = await chartImage(svg);
     const link = document.createElement("a");
     const day = currentBars.length ? currentBars[currentBars.length - 1].time : "";
-    link.download = `${view.anonymous ? "practice" : chartInfo.ticker || "chart"}_${currentRequest.interval}_${day}.png`;
+    // A practice chart's file name gives away neither the stock nor the date.
+    link.download = view.anonymous ? "practice.png" : `${chartInfo.ticker || "chart"}_${currentRequest.interval}_${day}.png`;
     link.href = canvas.toDataURL("image/png");
     link.click();
   }

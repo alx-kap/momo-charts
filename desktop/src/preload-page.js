@@ -16,10 +16,13 @@ contextBridge.exposeInMainWorld("momoDesktop", {
   onLink: (listener) => ipcRenderer.on("momo:link", (_event, change) => listener(change)),
 });
 
+// momo's connect page only, and only its own messages (main.js checks the sender too).
+const INVOKE = new Set(["connect:info", "connect:set", "connect:local", "connect:retry"]);
+const SEND = new Set(["connect:cancel"]);
 if (location.protocol === "file:") {
   contextBridge.exposeInMainWorld("shell", {
     platform: process.platform,
-    invoke: (channel, data) => ipcRenderer.invoke(channel, data),
-    send: (channel, data) => ipcRenderer.send(channel, data),
+    invoke: (channel, data) => (INVOKE.has(channel) ? ipcRenderer.invoke(channel, data) : Promise.reject(new Error("Not allowed"))),
+    send: (channel, data) => { if (SEND.has(channel)) ipcRenderer.send(channel, data); },
   });
 }

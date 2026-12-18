@@ -12,6 +12,7 @@
 //   MOMO_DESKTOP_RELEASES  where to look for new versions (updates.js)
 
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 const { app, dialog, ipcMain, session, shell } = require("electron");
 const local = require("./local");
 const { buildMenu } = require("./menu");
@@ -148,12 +149,21 @@ const ctl = {
   },
 };
 
-// The connect page (ui/connect.html): set the server, or wait for it to answer again.
-ipcMain.handle("connect:info", () => ({
+const sameOrigin = (url, base) => {
+  try { return new URL(url).origin === new URL(base).origin; } catch { return false; }
+};
+
+// The connect page (ui/connect.html): set the server, or wait for it to answer again. Only
+// momo's own page may: never a server's page in a tab.
+const UI_URL = `${pathToFileURL(path.join(__dirname, "ui")).href}/`;
+const fromUI = (event) => Boolean(event.senderFrame?.url?.startsWith(UI_URL));
+const connect = (channel, fn) => ipcMain.handle(channel, (event, ...args) =>
+  (fromUI(event) ? fn(event, ...args) : { error: "Not allowed" }));
+connect("connect:info", () => ({
   mode: ctl.mode(), server: ctl.settings.server, local: local.available(), failure: local.failure(),
   version: app.getVersion(),
 }));
-ipcMain.handle("connect:set", async (_event, text) => {
+connect("connect:set", async (_event, text) => {
   const origin = server.normalize(text);
   if (!origin) return { error: "That isn't a web address." };
   if (!(await server.reachable(origin))) return { error: `No momo server answers at ${origin}.` };
@@ -163,7 +173,7 @@ ipcMain.handle("connect:set", async (_event, text) => {
   ctl.reconnect();
   return { ok: true };
 });
-ipcMain.handle("connect:local", () => {
+connect("connect:local", () => {
   if (!local.available()) return { error: "This build of momo can't run on this computer." };
   ctl.settings.mode = "local";
   ctl.saveSettings();
@@ -171,7 +181,7 @@ ipcMain.handle("connect:local", () => {
   return { ok: true };
 });
 // The offline page's retry: a local server that stopped starts again.
-ipcMain.handle("connect:retry", async () => {
+connect("connect:retry", async () => {
   if (ctl.mode() === "local" && !local.origin()) {
     try {
       await ctl.local();
@@ -185,7 +195,7 @@ ipcMain.handle("connect:retry", async () => {
   if (ok) ctl.reconnect();
   return ok;
 });
-ipcMain.on("connect:cancel", () => ctl.reconnect());
+ipcMain.on("connect:cancel", (event) => { if (fromUI(event)) ctl.reconnect(); });
 ipcMain.on("momo:link", (event, color) => {
   for (const window of ctl.windows) window.setLink(event.sender, color);
 });
@@ -205,7 +215,7 @@ ipcMain.on("strip", (event, action, data) => {
 });
 
 app.whenReady().then(() => {
-  const own = (url) => Boolean(ctl.server()) && url.startsWith(ctl.server());
+  const own = (url) => Boolean(ctl.server()) && sameOrigin(url, ctl.server());
   session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) => {
     const allowed = ["notifications", "clipboard-sanitized-write", "clipboard-read", "fullscreen"];
     callback(allowed.includes(permission) && own(details.requestingUrl || ""));

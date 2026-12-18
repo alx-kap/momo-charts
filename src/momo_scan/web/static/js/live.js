@@ -1,4 +1,5 @@
 import { $, api, serverNow, ticker, toast } from "./util.js";
+import { closeMinute, isSession } from "./earnings.js";
 
 // Live prices. One socket per tab to the momo server, which holds the one upstream feed
 // (Schwab, or SIM while building). Parts of the app say which symbols they show with
@@ -20,6 +21,7 @@ let sentBuzz = "";
 let status = null;
 let retry = 0;
 let pending = new Map(); // ticker -> newest quote since the last frame
+const newest = new Map(); // ticker -> the newest quote taken, to drop one that arrives late
 let frame = 0;
 let owner = false;
 const statusListeners = [];
@@ -95,12 +97,26 @@ export function watchBuzz(key, symbols) {
 
 // A live value changed: show it, then mark the change for a moment. Price moves tint green or
 // red (TradingView); anything else, such as volume, just goes bold (TC2000).
+// Changes are batched: every cell a quote batch touches is written, then one layout restarts
+// all their animations (a layout per cell made a busy watchlist hog the main thread).
+const flashes = new Map();
 export function flashCell(el, html, direction = 0) {
-  if (!el || el.innerHTML === html) return;
-  el.innerHTML = html;
-  el.classList.remove("tick", "tick-up", "tick-down");
-  void el.offsetWidth; // restart the animation
-  el.classList.add(direction > 0 ? "tick-up" : direction < 0 ? "tick-down" : "tick");
+  if (!el || (el.innerHTML === html && !flashes.has(el))) return;
+  if (!flashes.size) queueMicrotask(flushFlashes);
+  flashes.set(el, { html, direction });
+}
+
+function flushFlashes() {
+  const batch = [...flashes];
+  flashes.clear();
+  for (const [el, { html }] of batch) {
+    el.innerHTML = html;
+    el.classList.remove("tick", "tick-up", "tick-down");
+  }
+  void document.body.offsetWidth; // one layout restarts every animation
+  for (const [el, { direction }] of batch) {
+    el.classList.add(direction > 0 ? "tick-up" : direction < 0 ? "tick-down" : "tick");
+  }
 }
 
 function connect() {
@@ -118,7 +134,13 @@ function connect() {
       for (const fn of buzzListeners) fn(buzz);
     }
     if (message.quotes) {
-      for (const [symbol, quote] of Object.entries(message.quotes)) pending.set(symbol, quote);
+      for (const [symbol, quote] of Object.entries(message.quotes)) {
+        const seen = newest.get(symbol);
+        // An older update of the same day would wind the price and volume back.
+        if (seen && seen.day === quote.day && quote.time < seen.time) continue;
+        newest.set(symbol, quote);
+        pending.set(symbol, quote);
+      }
       if (!frame) frame = requestAnimationFrame(flush);
     }
   };
@@ -190,16 +212,18 @@ function easternNow() {
     timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
     hour: "2-digit", minute: "2-digit", hourCycle: "h23", weekday: "short",
   }).formatToParts(serverNow()).map((part) => [part.type, part.value]));
-  return { ...parts, minutes: (Number(parts.hour) % 24) * 60 + Number(parts.minute) };
+  const day = `${parts.year}-${parts.month}-${parts.day}`;
+  // Holidays trade like weekends (not at all); half days close at 1 p.m.
+  return { ...parts, day, open: isSession(day), close: closeMinute(day), minutes: (Number(parts.hour) % 24) * 60 + Number(parts.minute) };
 }
 
 // The trading session now, by the exchange's clock: "pre" (4:00-9:30 ET), "regular", "post"
 // (16:00-20:00) or null (overnight, weekends).
 export function marketSession() {
   const now = easternNow();
-  if (now.weekday === "Sat" || now.weekday === "Sun") return null;
+  if (!now.open) return null;
   const m = now.minutes;
-  return m >= 240 && m < 570 ? "pre" : m >= 570 && m < 960 ? "regular" : m >= 960 && m < 1200 ? "post" : null;
+  return m >= 240 && m < 570 ? "pre" : m >= 570 && m < now.close ? "regular" : m >= now.close && m < 1200 ? "post" : null;
 }
 
 // Pre- or post-market: the last trade outside the regular session, and its move from the
@@ -227,9 +251,9 @@ export const buzzTitle = "Volume Buzz: volume so far vs the usual by this time o
 // The session the Buzz column shows now (see momo_scan/buzz.py), so headers can follow it.
 export function buzzSession() {
   const now = easternNow();
-  if (now.weekday === "Sat" || now.weekday === "Sun") return "regular";
+  if (!now.open) return "regular";
   const m = now.minutes;
-  return m >= 420 && m < 570 ? "pre" : m >= 965 && m < 1200 ? "post" : "regular";
+  return m >= 420 && m < 570 ? "pre" : m >= now.close + 5 && m < 1200 ? "post" : "regular";
 }
 
 // Session changes re-label headers and swap what the extended-hours columns show.
@@ -258,7 +282,7 @@ export function sessionDone(day) {
   }).formatToParts(serverNow()).map((part) => [part.type, part.value]));
   if (`${parts.year}-${parts.month}-${parts.day}` !== day) return 1; // a finished session
   const minutes = Number(parts.hour) * 60 + Number(parts.minute) - (9 * 60 + 30);
-  return Math.min(1, Math.max(15, minutes) / SESSION_MINUTES);
+  return Math.min(1, Math.max(15, minutes) / (closeMinute(day) - 570 || SESSION_MINUTES));
 }
 
 // ---------- Schwab sign-in (owner, every 7 days) ----------

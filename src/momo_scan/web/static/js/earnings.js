@@ -49,6 +49,16 @@ export function isSession(day) {
   return date.getUTCDay() !== 0 && date.getUTCDay() !== 6 && !holidays(date.getUTCFullYear()).has(day);
 }
 
+// When the regular session closes, in minutes after midnight New York: 1 p.m. the day after
+// Thanksgiving, and on July 3 and Christmas Eve when they trade (sessions.py `early_close`).
+export function closeMinute(day) {
+  const [year, month, date] = day.split("-").map(Number);
+  const november = new Date(Date.UTC(year, 10, 1, 12)).getUTCDay();
+  const blackFriday = 1 + ((4 - november + 7) % 7) + 22;
+  const early = (month === 11 && date === blackFriday) || (month === 7 && date === 3) || (month === 12 && date === 24);
+  return early && isSession(day) ? 780 : 960;
+}
+
 export function sessionsBetween(from, to) {
   let count = 0;
   for (let day = plus(from, 1); day <= to; day = plus(day, 1)) if (isSession(day)) count++;

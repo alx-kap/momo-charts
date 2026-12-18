@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 from momo_scan.metrics import adr_percent
 from momo_scan.models import Bar
+from momo_scan.sessions import session_minutes
 
 BARS_NEEDED = 260
 MIN_BARS = 64
@@ -254,8 +255,10 @@ def session_done(day: str, now: datetime | None = None) -> float:
     local = (now or datetime.now(UTC)).astimezone(MARKET_TZ)
     if local.date().isoformat() != day:
         return 1.0
+    hours = session_minutes(local.date())  # a 1 p.m. close is a shorter day
+    length = hours[1] - hours[0] if hours else SESSION_MINUTES
     minutes = local.hour * 60 + local.minute - (9 * 60 + 30)
-    return min(1.0, max(15, minutes) / SESSION_MINUTES)
+    return min(1.0, max(15, minutes) / length)
 
 
 def with_quotes(

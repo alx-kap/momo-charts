@@ -16,11 +16,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime
 from typing import Any
 
 from momo_scan.live.base import MARKET_TZ, Quote
 from momo_scan.live.hub import LiveHub, clean_symbol
+from momo_scan.sessions import session_minutes
 from momo_scan.storage import Storage
 
 log = logging.getLogger(__name__)
@@ -50,7 +51,6 @@ DIRECTIONS = ("cross", "up", "down")
 STATUSES = ("active", "paused", "triggered")
 FIELDS = ("symbol", "price", "direction", "repeat", "extended", "note", "drawing_id", "status")
 REPEAT_SECONDS = 600  # an alert that repeats fires at most this often
-OPEN, CLOSE = time(9, 30), time(16, 0)
 
 
 def _now() -> str:
@@ -73,7 +73,8 @@ def crossed(before: float, after: float, level: float, direction: str) -> bool:
 
 def regular_session(at: float) -> bool:
     local = datetime.fromtimestamp(at, MARKET_TZ)
-    return local.weekday() < 5 and OPEN <= local.time() < CLOSE
+    hours = session_minutes(local.date())  # holidays and 1 p.m. closes included
+    return hours is not None and hours[0] <= local.hour * 60 + local.minute < hours[1]
 
 
 class Alerts:

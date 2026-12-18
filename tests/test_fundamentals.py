@@ -161,6 +161,19 @@ def test_confirmed_calendar_date_replaces_estimate_only_when_known(store: Path) 
     assert current["eps_estimate"] == .8
 
 
+def test_after_close_release_stays_ahead_on_its_morning(store: Path) -> None:
+    with closing(f._connect(store)) as db, db:
+        f.save_facts(db, 123, fixture("growth.json"))
+        db.execute("INSERT INTO events VALUES ('NVDA','2025-02-05','after_close',"
+                   "'nasdaq','2025-02-01','',.8,1)")
+    morning = f.load(store, "NVDA", date(2025, 2, 4), date(2025, 2, 5))["next_earnings"]
+    assert morning["date"] == "2025-02-05" and morning["estimated"] is False
+    with closing(f._connect(store)) as db, db:
+        db.execute("UPDATE events SET timing='before_open' WHERE date='2025-02-05'")
+    out = f.load(store, "NVDA", date(2025, 2, 4), date(2025, 2, 5))["next_earnings"]
+    assert out is None or out["date"] != "2025-02-05"  # before the open: already out
+
+
 def test_projection_moves_weekend_and_ignores_stale_or_future_reports() -> None:
     data = {"symbol": "NVDA", "quarters": [{"end": "2023-12-31"}, {"end": "2024-09-30"}],
             "events": [{"source": "edgar", "date": "2024-02-03", "known": "2024-02-03"}]}
@@ -363,6 +376,21 @@ def test_failed_calendar_is_retried_without_losing_history(tmp_path: Path) -> No
     with pytest.raises(RuntimeError, match="Nasdaq calendar unavailable"):
         f.update(path, market, datetime(2024, 8, 3, 16, tzinfo=UTC), fetcher=fetcher)
     assert f.load(path, "NVDA", now.date())["next_earnings"] is not None
+
+
+def test_malformed_calendar_keeps_dates_and_is_asked_again(tmp_path: Path) -> None:
+    path, market = tmp_path / "fundamentals.db", tmp_path / "absent.db"
+    fetcher = FakeFetcher(tmp_path)
+    now = datetime(2024, 8, 2, 16, tzinfo=UTC)
+    f.update(path, market, now, fetcher=fetcher)
+    fetcher.calendar = {}
+    with pytest.raises(RuntimeError, match="Nasdaq calendar unavailable"):
+        f.update(path, market, datetime(2024, 8, 3, 16, tzinfo=UTC), fetcher=fetcher)
+    assert f.load(path, "NVDA", now.date())["next_earnings"] is not None
+    fetcher.calls.clear()
+    fetcher.calendar = fixture("calendar.json")
+    f.update(path, market, datetime(2024, 8, 3, 17, tzinfo=UTC), fetcher=fetcher)
+    assert any("calendar/earnings" in call for call in fetcher.calls)
 
 
 def test_deadline_stops_bulk_before_request() -> None:

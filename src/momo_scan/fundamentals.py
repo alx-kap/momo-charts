@@ -7,7 +7,6 @@ Bulk downloads live in temporary files; only one company's JSON is decoded at a 
 
 from __future__ import annotations
 
-import fcntl
 import json
 import math
 import re
@@ -27,7 +26,7 @@ from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from momo_scan.sessions import sessions_between
+from momo_scan.sessions import session_minutes, sessions_between
 
 EASTERN = ZoneInfo("America/New_York")
 SEC = "https://www.sec.gov"
@@ -151,7 +150,8 @@ def _timing(value: str) -> tuple[str | None, str]:
         stamp = stamp.replace(tzinfo=EASTERN)
     local = stamp.astimezone(EASTERN)
     minute = local.hour * 60 + local.minute
-    timing = "before_open" if minute < 570 else "after_close" if minute >= 960 else "unknown"
+    close = (session_minutes(local.date()) or (570, 960))[1]  # 1 p.m. on a half day
+    timing = "before_open" if minute < 570 else "after_close" if minute >= close else "unknown"
     return local.date().isoformat(), timing
 
 
@@ -385,8 +385,14 @@ def _load(
     ):
         events[r["date"], r["source"]] = dict(r)
     all_days = sorted({d for d, _ in events})  # EDGAR and the confirmed calendar
+
+    def ahead(day: str, timing: str) -> bool:
+        # Today's release is still ahead unless it came before the open: an after-close
+        # report keeps its warning through the session.
+        return day > next_day or (day == next_day and timing != "before_open")
+
     for (day, source), event in sorted(events.items()):
-        if not event["active"] or (source == "nasdaq" and day <= next_day):
+        if not event["active"] or (source == "nasdaq" and not ahead(day, event["timing"])):
             continue  # only EDGAR is a record of past earnings
         if source == "edgar" and event["timing"] == "unknown" and _preface(day, all_days):
             continue  # a 2.02 filing just before the real release (Tesla's delivery reports)
@@ -403,7 +409,8 @@ def _load(
                 value["change_5_pct"] = value["date_5"] = None
             event["reaction"] = value
         result["events"].append(event)
-        if day > next_day and result["next_earnings"] is None:
+        upcoming = ahead(day, event["timing"]) if source == "nasdaq" else day > next_day
+        if upcoming and result["next_earnings"] is None:
             result["next_earnings"] = event
     if result["next_earnings"] is None:
         result["next_earnings"] = _project(result, next_asof or asof)
@@ -703,9 +710,13 @@ def _calendar(db: sqlite3.Connection, fetcher: Fetcher, today: date) -> None:
             continue
         payload = fetcher.json(
             f"https://api.nasdaq.com/api/calendar/earnings?date={day.isoformat()}", browser=True)
-        if payload.get("status", {}).get("rCode") not in (None, 200):
+        # Only a well-formed answer may cancel dates: an empty or broken one keeps the last
+        # snapshot and leaves the day to be asked again.
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if ((payload.get("status") or {}).get("rCode") != 200 or not isinstance(data, dict)
+                or "rows" not in data):
             raise RuntimeError(f"Nasdaq calendar unavailable for {day}")
-        rows = (payload.get("data") or {}).get("rows") or []
+        rows = data["rows"] or []
         # A snapshot also records cancellations, so an old estimate cannot linger forever.
         db.execute("INSERT OR REPLACE INTO events "
                    "SELECT ticker,date,timing,source,?,accession,eps_estimate,0 FROM events "
@@ -733,6 +744,11 @@ def _calendar(db: sqlite3.Connection, fetcher: Fetcher, today: date) -> None:
 @contextmanager
 def _update_lock(path: Path) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        import fcntl  # Unix only; reads never lock, so Windows can still import this module
+    except ImportError:
+        yield  # one desktop user, no cron job to race
+        return
     # Lock the store itself: no separate lock file or changes to another data store.
     with path.open("ab") as lock:
         try:

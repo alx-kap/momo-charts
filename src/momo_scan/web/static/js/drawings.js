@@ -582,7 +582,7 @@ function remember() {
 
 function replaceList(items) {
   if (key) saved.symbols[key] = items;
-  else scratch = items;
+  else scratch = layer.scratch = items; // the renderer reads the layer's copy
 }
 
 let saveTimer = 0;
@@ -1055,7 +1055,7 @@ onChartLoad(({ pane, symbol, anonymous }) => {
     l.scratch = [];
     if (l === layer) {
       key = next;
-      scratch = [];
+      scratch = l.scratch; // one array: what's edited is what's drawn
       selected = null;
       pending = null;
       history.undo = [];

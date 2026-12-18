@@ -28,6 +28,7 @@ dependencies = [
   "pydantic>=2.10,<3",
   "rich>=13.9,<15",
   "typer>=0.15,<1",
+  "tzdata; sys_platform == 'win32'",
   "uvicorn>=0.32,<1",
   "websockets>=13,<17",
 ]

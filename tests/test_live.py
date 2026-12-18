@@ -184,3 +184,32 @@ async def test_hub_routes_minute_bars_and_tracks_streaming() -> None:
     await hub.watch_bars(chart, [])
     assert bar_subs[-1] == frozenset() and "NVDA" not in hub.bars_since
     await hub.stop()
+
+
+def test_a_late_quote_does_not_wind_the_price_back() -> None:
+    hub = LiveHub(None)
+    hub.wanted = frozenset({"AAA"})
+    day = date(2026, 12, 18)
+    hub._emit(Quote("AAA", 11.0, day, 100.0, volume=3000))
+    hub._emit(Quote("AAA", 10.0, day, 50.0, volume=1000))
+    assert hub.quotes["AAA"].last == 11.0
+    hub._emit(Quote("AAA", 12.0, date(2026, 12, 21), 10.0))  # a new day starts over
+    assert hub.quotes["AAA"].last == 12.0
+
+
+async def test_a_sweep_drops_symbols_it_stops_returning() -> None:
+    from momo_scan.live.sweep import STALE_ROUNDS, MarketSweep
+
+    rounds = [[Quote("AAA", 10.0, date(2026, 12, 17), 1.0)]] + [[]] * (STALE_ROUNDS + 2)
+
+    class Provider:
+        async def sweep(self, symbols: list[str]) -> list[Quote]:
+            return rounds.pop(0) if rounds else []
+
+    sweep = MarketSweep(Provider(), seconds=0.01)
+    sweep.want(["AAA"])
+    await asyncio.sleep(0.005)
+    assert "AAA" in sweep.quotes
+    await asyncio.sleep(0.01 * (STALE_ROUNDS + 5))
+    assert "AAA" not in sweep.quotes
+    await sweep.stop()

@@ -8,8 +8,8 @@ import { bindColumns, gripHtml, moved } from "./columns.js";
 import { askSymbolsPanel, pickAddTo, pickWatchlist } from "./listpicker.js";
 import { fundamentalsTable } from "./earnings.js";
 import {
-  buzzLabel, buzzSession, buzzText, buzzTitle, extendedQuote, extendedVolume, flashCell,
-  onLiveBuzz, onLiveQuotes, onSessionChange, sessionDone, watchBuzz, watchLive,
+  buzzLabel, buzzSession, buzzText, buzzTitle, extendedQuote, extendedVolume, flashCell, liveNow,
+  onLiveBuzz, onLiveQuotes, onLiveStatus, onSessionChange, sessionDone, watchBuzz, watchLive,
 } from "./live.js";
 
 // Chart mode's right column: the user's own watchlists (several, like TradingView) and a
@@ -797,7 +797,9 @@ function paintDetails() {
   // While today trades, its volume so far is set against the same share of an average day.
   const pace = last.live ? sessionDone(last.time) : 1;
   const change = last.close - prev;
-  const scan = box.id === "details" && latestDeck && latestDeck.get(ticker(symbol));
+  // A chart cut before the newest scan (Bar Replay) can't know about it or your call on it.
+  const listed = box.id === "details" && latestDeck && latestDeck.get(ticker(symbol));
+  const scan = listed && listed.date <= last.time ? listed : null;
   const known = (name) => name && name !== "Unknown";
   const place = [data.sector, data.industry].filter(known);
   const fundamentals = (state.mode === "chart" ? box.id === "details" : state.mode === "review" && box.id === "rv-details") &&
@@ -811,7 +813,8 @@ function paintDetails() {
       known(data.industry) ? `<button class="ind-link" data-industry="${escapeHtml(data.industry)}" title="Every stock in this industry">${escapeHtml(data.industry)}</button>` : "",
     ].filter(Boolean).join(" · ")}</div>` : "") +
     `<div class="dt-price"><b>${fmtPrice(last.close)}</b><span class="dt-chg ${change >= 0 ? "up" : "down"}">${change >= 0 ? "+" : ""}${fmtPrice(change)} (${fmtPct((change / prev) * 100)})</span></div>` +
-    `<div class="dt-asof">${last.live ? '<i class="dt-live"></i>Live' : "Close"} · ${last.time}</div>` +
+    // With the feed down, today's price is only the last one heard: no longer "Live".
+    `<div class="dt-asof">${last.live ? (liveNow() ? '<i class="dt-live"></i>Live' : "Last") : "Close"} · ${last.time}</div>` +
     (scan ? `<button class="dt-scan" data-run="${escapeHtml(scan.run)}" data-symbol="${escapeHtml(scan.symbol)}">` +
       `<i class="dot ${scan.verdict || ""}"></i><span class="dt-scan-text"><b>In the ${escapeHtml(scan.date)} scan</b>` +
       `${scan.verdict ? `<em>You said ${escapeHtml(scan.verdict)}</em>` : ""}</span><span class="dt-go">Review →</span></button>` : "") +
@@ -834,6 +837,8 @@ function paintDetails() {
   }
   paintedClose = last.close;
 }
+
+onLiveStatus(() => { if (detailsData && detailsBox) paintDetails(); });
 
 // The newest scan's candidates (and your calls on them), to mark scanned symbols.
 export async function loadLatestScan() {

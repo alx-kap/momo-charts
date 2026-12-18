@@ -382,12 +382,15 @@ export function prefetchSymbols(symbols, interval, count) {
   for (const symbol of symbols) fetchBars(symbol, null, interval, count).catch(() => {});
 }
 
-// The review deck's next charts.
+// Daily review shows the daily chart for an intraday timeframe (main.js `shownInterval`).
+const deckInterval = () => (isIntraday(state.interval) ? "1D" : state.interval);
+
+// The review deck's next charts, each cut where it will be shown.
 export function prefetchNeighbors() {
   if (!state.deck || state.adhoc) return;
   for (const offset of [1, 2, -1]) {
     const card = state.deck.cards[state.index + offset];
-    if (card) fetchBars(card.symbol, throughDate(), state.interval).catch(() => {});
+    if (card) fetchBars(card.symbol, throughDate(card), deckInterval()).catch(() => {});
   }
 }
 
@@ -395,7 +398,7 @@ export function prefetchNeighbors() {
 export function prefetchDeck() {
   if (!state.deck) return;
   const token = ++state.prefetchToken;
-  const through = throughDate();
+  const interval = deckInterval();
   const order = state.deck.cards
     .map((card, i) => ({ card, distance: Math.abs(i - state.index) }))
     .sort((a, b) => a.distance - b.distance)
@@ -404,7 +407,7 @@ export function prefetchDeck() {
   const worker = async () => {
     while (token === state.prefetchToken && next < order.length) {
       const card = order[next++];
-      try { await fetchBars(card.symbol, through, state.interval); } catch {}
+      try { await fetchBars(card.symbol, throughDate(card), interval); } catch {}
     }
   };
   for (let n = 0; n < PREFETCH_WORKERS; n++) worker();

@@ -460,12 +460,21 @@ class BarFiller:
         """Bring every filled symbol up to the last closed session."""
         target = self._closed_day()
         latest = self.store.latest_session()
-        if latest is None or latest >= target:
+        if latest is None:
             await self.weekly_true_up()
             return
-        # SPY first, from its history: it decides which days were sessions.
-        await self._extend("SPY", latest - timedelta(days=7))
-        sessions = self.store.sessions(latest)
+        # The day every symbol was last brought up to. SPY alone moving on doesn't make a
+        # day done: a sweep that stops after SPY is picked up again on the next run.
+        if self.store.meta("swept") is None:  # a store from before this was kept
+            self.store.set_meta("swept", latest.isoformat())
+        swept = date.fromisoformat(self.store.meta("swept") or "")
+        if latest >= target and swept >= latest:
+            await self.weekly_true_up()
+            return
+        if latest < target:
+            # SPY first, from its history: it decides which days were sessions.
+            await self._extend("SPY", latest - timedelta(days=7))
+        sessions = self.store.sessions(min(swept, latest))
         if not sessions:
             return
         tracked = self.store.tracked()
@@ -496,12 +505,15 @@ class BarFiller:
         self.store.refetch(stale)
         for ticker in missed:
             await self._extend(ticker, date.fromisoformat(tracked[ticker][0]) - timedelta(days=7))
+        self.store.set_meta("swept", newest.isoformat())
         self.store.mark_session()
         if stale:
             log.info("Refetching %d symbols whose history changed: %s", len(stale), stale[:10])
 
     async def _extend(self, ticker: str, start: date) -> None:
-        """Fetch `ticker`'s days from `start` on again and store them."""
+        """Fetch `ticker`'s days from `start` on again and store them. If the stored days
+        before them no longer match (a split or other adjustment since), the whole history
+        goes back to be refetched rather than joining two price scales."""
         try:
             rows = await self.history(ticker, start, True)
         except SignInNeeded:
@@ -509,7 +521,21 @@ class BarFiller:
         except Exception as error:  # noqa: BLE001
             log.info("Couldn't extend %s: %s", ticker, error)
             return
-        self.store.save_bars(ticker, [row for row in rows if row[0] >= start])
+        rows = [row for row in rows if row[0] >= start]
+        if rows:
+            first = rows[0][0].isoformat()
+            stored = self.store.db.execute(
+                "SELECT close FROM ohlcv WHERE ticker=? AND date=?", (ticker, first)
+            ).fetchone()
+            if stored and stored[0] and abs(rows[0][4] / stored[0] - 1) > SPLIT_TOLERANCE:
+                older = self.store.db.execute(
+                    "SELECT 1 FROM ohlcv WHERE ticker=? AND date<? LIMIT 1", (ticker, first)
+                ).fetchone()
+                if older:
+                    log.info("Refetching %s: its history changed since it was stored", ticker)
+                    self.store.refetch([ticker])
+                    return
+        self.store.save_bars(ticker, rows)
 
     async def weekly_true_up(self) -> None:
         """Saturdays: the last two weeks again for every symbol, from history."""

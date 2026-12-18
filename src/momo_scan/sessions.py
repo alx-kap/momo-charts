@@ -1,7 +1,12 @@
-"""NYSE session counts for earnings warnings, matching the chart's earnings calendar."""
+"""The NYSE calendar: sessions, holidays and 1 p.m. closes, matching the chart's calendar
+(`earnings.js`). Every rule that asks "is the market open?" should ask here."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from functools import lru_cache
+from zoneinfo import ZoneInfo
+
+EASTERN = ZoneInfo("America/New_York")
+OPEN, CLOSE, EARLY_CLOSE = time(9, 30), time(16), time(13)
 
 
 @lru_cache(maxsize=64)
@@ -46,3 +51,39 @@ def sessions_between(start: date, end: date) -> int:
         start += timedelta(days=1)
         count += start.weekday() < 5 and start not in holidays(start.year)
     return count
+
+
+def is_session(day: date) -> bool:
+    return day.weekday() < 5 and day not in holidays(day.year)
+
+
+def next_session(day: date) -> date:
+    day += timedelta(days=1)
+    while not is_session(day):
+        day += timedelta(days=1)
+    return day
+
+
+def early_close(day: date) -> bool:
+    """The day after Thanksgiving, and July 3 and Christmas Eve when they are sessions."""
+    if not is_session(day):
+        return False
+    november = date(day.year, 11, 1)
+    thanksgiving = november + timedelta(days=(3 - november.weekday()) % 7 + 21)
+    return day == thanksgiving + timedelta(days=1) or (day.month, day.day) in {(7, 3), (12, 24)}
+
+
+@lru_cache(maxsize=512)
+def session_minutes(day: date) -> tuple[int, int] | None:
+    """Regular hours as minutes after midnight in New York, or None when the market is shut."""
+    if not is_session(day):
+        return None
+    return 9 * 60 + 30, (13 if early_close(day) else 16) * 60
+
+
+def regular_hours(day: date) -> tuple[datetime, datetime] | None:
+    """The session's open and close in New York time, or None when the market is shut."""
+    if not is_session(day):
+        return None
+    close = EARLY_CLOSE if early_close(day) else CLOSE
+    return datetime.combine(day, OPEN, EASTERN), datetime.combine(day, close, EASTERN)

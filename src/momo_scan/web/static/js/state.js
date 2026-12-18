@@ -51,8 +51,14 @@ export function currentCard() {
   return state.deck.cards[state.index] || null;
 }
 
-export function throughDate() {
-  return state.followThrough || !state.deck ? null : state.deck.as_of;
+// A chart that can still take a call stops at the scan date, follow-through or not.
+export function throughDate(card = currentCard()) {
+  if (!state.deck) return null;
+  return state.followThrough && !awaitingCall(card) ? null : state.deck.as_of;
+}
+
+export function awaitingCall(card = currentCard()) {
+  return Boolean(state.deck && state.deck.open && card && !card.review);
 }
 
 export function runLabel(run) {

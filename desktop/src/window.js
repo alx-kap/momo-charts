@@ -5,12 +5,14 @@
 // window (ui/menu.html).
 
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 const { BrowserWindow, Menu, WebContentsView, app, shell } = require("electron");
 
 const STRIP = 40; // tab strip height, matching momo's top bar
 const BACKGROUND = "#000000"; // momo's --bg: no white flash while a page loads
 const MAC = process.platform === "darwin";
 const UI = path.join(__dirname, "ui");
+const UI_URL = `${pathToFileURL(UI).href}/`;
 const LINK_KINDS = ["symbol", "interval", "time", "range"];
 
 let nextId = 1;
@@ -129,7 +131,9 @@ class MomoWindow {
   // The tab's page events. A detached tab changes window, so these go through tab.owner.
   watch(tab) {
     const contents = tab.view.webContents;
-    const own = (url) => this.ctl.server() && url.startsWith(`${this.ctl.server()}/`);
+    const own = (url) => {
+      try { return Boolean(this.ctl.server()) && new URL(url).origin === new URL(this.ctl.server()).origin; } catch { return false; }
+    };
     contents.on("page-title-updated", (_event, title) => {
       tab.title = title.replace(/\s*·\s*momo$/i, "");
       tab.owner.render();
@@ -151,7 +155,7 @@ class MomoWindow {
       return { action: "deny" };
     });
     contents.on("will-navigate", (event, url) => {
-      if (own(url) || url.startsWith("file:")) return;
+      if (own(url) || url.startsWith(UI_URL)) return; // the server, or momo's own pages
       event.preventDefault();
       if (/^https?:/.test(url)) shell.openExternal(url);
     });

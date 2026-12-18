@@ -192,9 +192,11 @@ def create_app(
     access_path: Path | None = None,
     live_provider: Any = None,
     live_name: str | None = None,
+    clock: Any = None,
 ) -> FastAPI:
     """Build the app. `provider_factory` returns an async-context market data provider;
-    `live_provider` (an object) or `live_name` overrides the feed named in `data/live.toml`."""
+    `live_provider` (an object) or `live_name` overrides the feed named in `data/live.toml`;
+    `clock` (tests) returns the current aware datetime."""
 
     if provider_factory is None:
         from momo_scan.providers.sqlite import LocalSQLiteProvider
@@ -202,7 +204,7 @@ def create_app(
         def provider_factory() -> Any:
             return LocalSQLiteProvider(config.provider, config.regime)
 
-    state: dict[str, Any] = {}
+    state: dict[str, Any] = {"clock": clock or (lambda: datetime.now(UTC))}
     screening = asyncio.Lock()
 
     async def latest_session(provider: Any) -> date:
@@ -590,10 +592,10 @@ def create_app(
 
     @app.get("/api/bars")
     async def bars(
-        symbol: str, through: str | None = None, interval: str = "1D", count: int = CHART_BARS
+        symbol: str, through: date | None = None, interval: str = "1D", count: int = CHART_BARS
     ) -> dict[str, Any]:
         provider = state.get("provider")
-        through_date = date.fromisoformat(through) if through else None
+        through_date = through
         try:
             unit, multiple = parse_interval(interval)
         except ValueError as error:
@@ -626,6 +628,13 @@ def create_app(
         market_cap = None
         if provider is not None and hasattr(provider, "get_market_cap"):
             market_cap = await provider.get_market_cap(qualified)
+        if market_cap and through_date is not None:
+            # Today's value would leak the move since. Scale it back by price (adjusted closes,
+            # so splits cancel); share counts drift far less than prices.
+            latest = await provider.get_chart_bars(qualified, 1, None) if hasattr(
+                provider, "get_chart_bars") else []
+            if latest and latest[-1].t > loaded[-1].t:
+                market_cap = market_cap * loaded[-1].c / latest[-1].c
         shown = aggregate(loaded, unit, multiple)[-count:]
         return {
             "symbol": qualified,

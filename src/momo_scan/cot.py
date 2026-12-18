@@ -148,7 +148,11 @@ def update(path: Path, now: datetime, wait: int = 0) -> str:
         if have and have >= want:
             return f"added {added} rows, now through {have}"
         if time.monotonic() >= deadline:
-            overdue = date.fromisoformat(want) + timedelta(days=8)  # holidays can delay it
+            # Count from the oldest missing report, so a long outage stays overdue.
+            oldest = date.fromisoformat(want)
+            if have:
+                oldest = min(oldest, date.fromisoformat(have) + timedelta(days=7))
+            overdue = oldest + timedelta(days=8)  # holidays can delay it
             if now.astimezone(EASTERN).date() > overdue:
                 raise RuntimeError(f"CFTC report for {want} still missing (store has {have})")
             return f"report for {want} not published yet (store has {have})"

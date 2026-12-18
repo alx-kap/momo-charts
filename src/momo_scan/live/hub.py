@@ -169,6 +169,9 @@ class LiveHub:
     def _emit(self, quote: Quote) -> None:
         if quote.symbol not in self.wanted:
             return
+        old = self.quotes.get(quote.symbol)
+        if old is not None and old.day == quote.day and quote.time < old.time:
+            return  # a late, older update would wind the price back
         self.quotes[quote.symbol] = quote
         if self.on_quote is not None:
             try:

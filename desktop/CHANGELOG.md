@@ -11,6 +11,12 @@ version; this file is for the app around it.
 ### Changed
 - The tab menu and link panel match momo's new glass menus.
 
+### Fixed
+- Tighter checks on what a page may do: permissions go only to the server's exact origin, a
+  tab can open only the server and momo's own pages, and only momo's connect page can change
+  the server or start local mode.
+- The bundled server starts on Windows (time zone data included; no Unix-only import).
+
 ## 0.1.6 · 2026-11-03
 
 ### Fixed

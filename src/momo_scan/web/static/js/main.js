@@ -52,6 +52,7 @@ async function setMode(mode) {
   if (mode !== "chart") exitReplay({ redraw: false });
   if (extra?.enter(mode)) return;
   state.mode = mode;
+  if (mode !== "review") state.prefetchToken++; // a deck prefetch stops when the deck is left
   store.set("mode", mode);
   renderModes(mode);
   if (mode === "chart") return showHome();

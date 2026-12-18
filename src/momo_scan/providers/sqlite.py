@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from collections import defaultdict
+from contextlib import closing
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -87,12 +89,16 @@ class LocalSQLiteProvider:
     async def __aenter__(self) -> LocalSQLiteProvider:
         if not self.path.is_file():
             raise RuntimeError(f"Market database does not exist: {self.path}")
-        uri = f"file:{quote(str(self.path.resolve()), safe='/')}?mode=ro"
-        self.connection = sqlite3.connect(uri, uri=True)
-        self.connection.row_factory = sqlite3.Row
-        self.connection.execute("PRAGMA query_only=ON")
+        self.connection = self._open()
         self._validate_schema()
         return self
+
+    def _open(self) -> sqlite3.Connection:
+        uri = f"file:{quote(str(self.path.resolve()), safe='/')}?mode=ro"
+        connection = sqlite3.connect(uri, uri=True)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA query_only=ON")
+        return connection
 
     async def __aexit__(self, *_: Any) -> None:
         if self.connection is not None:
@@ -392,17 +398,29 @@ class LocalSQLiteProvider:
         """Every common stock and listed ETF/ETN with its last `count` sessions, for the
         screener. ETFs carry `etf: True`.
 
-        Reads straight from the archive and leaves the scan snapshot alone.
+        Reads straight from the archive and leaves the scan snapshot alone. A million and a
+        half rows take ~18 s, so the read runs in a worker on its own connection: the server
+        keeps answering meanwhile.
         """
+        self._db()  # opened, as for every other read
+        return await asyncio.to_thread(self._read_universe, count)
+
+    def _read_universe(self, count: int) -> list[tuple[dict[str, Any], list[Bar]]]:
+        with closing(self._open()) as connection:
+            return self._universe_rows(connection, count)
+
+    def _universe_rows(
+        self, connection: sqlite3.Connection, count: int
+    ) -> list[tuple[dict[str, Any], list[Bar]]]:
         sessions = [
             str(row[0])
-            for row in self._db().execute(
+            for row in connection.execute(
                 "SELECT date FROM ohlcv WHERE ticker='SPY' ORDER BY date DESC LIMIT ?", (count,)
             )
         ]
         if not sessions:
             return []
-        rows = self._db().execute(
+        rows = connection.execute(
             """
             SELECT prices.ticker, prices.date, prices.open, prices.high, prices.low,
                    prices.close, prices.volume,

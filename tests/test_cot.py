@@ -87,6 +87,16 @@ def test_update_before_publication_is_quiet_then_an_error_when_overdue(
         cot.update(path, at("2026-10-22T12:00:00"))
 
 
+def test_a_long_outage_stays_overdue(tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / "cot.db"
+    monkeypatch.setattr(cot, "_rows", lambda where: every_market("2026-10-06"))
+    cot.update(path, at("2026-10-10T12:00:00"))
+    monkeypatch.setattr(cot, "_rows", lambda where: [])
+    # Just after Friday's release the Dec 15 report is barely due; Oct 13's is two months late.
+    with pytest.raises(RuntimeError):
+        cot.update(path, at("2026-12-18T20:40:00"))
+
+
 def test_history_reads_the_store(tmp_path: Path, monkeypatch) -> None:
     path = tmp_path / "cot.db"
     monkeypatch.setattr(cot, "_rows", lambda where: every_market("2026-10-06"))
