@@ -10,6 +10,7 @@ version; this file is for the app around it.
 
 ### Changed
 - The tab menu and link panel match momo's new glass menus.
+- The connect page and menus use momo's silver accent and neutral near-black grays instead of blue-tinted ones.
 
 ### Fixed
 - Tighter checks on what a page may do: permissions go only to the server's exact origin, a

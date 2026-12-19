@@ -227,7 +227,7 @@ function labelBox(item, a, b) {
   const { lines, size, lh, width, height, x, top } = labelGeom(item, a, b);
   const color = escapeHtml(item.color);
   return `<circle cx="${a.x.toFixed(1)}" cy="${a.y.toFixed(1)}" r="3" fill="${color}"/>` +
-    `<rect class="hit hit-box" data-id="${item.id}" x="${x.toFixed(1)}" y="${top.toFixed(1)}" width="${width}" height="${height}" rx="5" fill="rgba(14,16,21,.92)" stroke="${color}" stroke-width="${Math.min(item.width, 2)}"/>` +
+    `<rect class="hit hit-box" data-id="${item.id}" x="${x.toFixed(1)}" y="${top.toFixed(1)}" width="${width}" height="${height}" rx="5" fill="rgba(17,17,17,.92)" stroke="${color}" stroke-width="${Math.min(item.width, 2)}"/>` +
     (item.id === editing ? "" : `<text fill="#fff" font-size="${size}" font-family="Inter, sans-serif" pointer-events="none">${lines.map((line, i) =>
       `<tspan x="${(x + 8).toFixed(1)}" y="${(top + 5 + size + i * lh).toFixed(1)}">${escapeHtml(line)}</tspan>`).join("")}</text>`);
 }

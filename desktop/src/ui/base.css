@@ -1,14 +1,14 @@
 /* The app's own pages share momo's colours (static/app.css) and type. */
 :root {
   --bg: #000000;
-  --panel: #0b0c0f;
-  --raised: #121419;
-  --line: #22252c;
-  --line-strong: #343842;
-  --text: #d6d9e0;
-  --muted: #7d8290;
-  --faint: #4f5460;
-  --accent: #3d74ff;
+  --panel: #0a0a0a;
+  --raised: #151515;
+  --line: #212121;
+  --line-strong: #343434;
+  --text: #d9d9d9;
+  --muted: #808080;
+  --faint: #525252;
+  --accent: #e6e8ec;
   --pass: #e8262d;
   --hover: rgba(255, 255, 255, 0.05);
   --fast: 120ms cubic-bezier(.2, .7, .3, 1);

@@ -276,8 +276,8 @@ function createPane(root, { side, owner, settings, info = true }) {
       },
       crosshair: {
         mode: c.magnet ? LC.CrosshairMode.Magnet : LC.CrosshairMode.Normal,
-        vertLine: { color: c.crosshair, style: c.crosshairStyle, labelBackgroundColor: "#2a2e39" },
-        horzLine: { color: c.crosshair, style: c.crosshairStyle, labelBackgroundColor: "#2a2e39" },
+        vertLine: { color: c.crosshair, style: c.crosshairStyle, labelBackgroundColor: "#2b2b2b" },
+        horzLine: { color: c.crosshair, style: c.crosshairStyle, labelBackgroundColor: "#2b2b2b" },
       },
       timeScale: { rightOffset: S.scale.rightOffset },
     });
@@ -1109,7 +1109,7 @@ function createPane(root, { side, owner, settings, info = true }) {
       ctx.shadowColor = "rgba(0, 0, 0, .5)";
       ctx.shadowBlur = 8;
       ctx.shadowOffsetY = 2;
-      ctx.fillStyle = "rgba(12, 14, 19, .92)";
+      ctx.fillStyle = "rgba(14, 14, 14, .92)";
       ctx.beginPath();
       ctx.roundRect(...box, pill.h / 2);
       ctx.fill();

@@ -22,7 +22,7 @@ input:focus { border-color: var(--accent); }
   height: 30px; padding: 0 14px; border-radius: 6px; border: 1px solid transparent;
   font-weight: 500; transition: background var(--fast), border-color var(--fast), opacity var(--fast);
 }
-.row .primary { background: var(--accent); color: #fff; }
+.row .primary { background: var(--accent); color: #000; }
 .row .primary:hover { background: #4f82ff; }
 .row .primary:disabled { opacity: 0.6; }
 .row .quiet { background: transparent; border-color: var(--line-strong); color: var(--text); }

@@ -3,7 +3,7 @@
 html, body { background: transparent; }
 #panel {
   position: absolute; width: 268px; box-sizing: border-box; padding: 6px;
-  background: #14161c; /* Solid: this view can't blur the page. The colour of momo's menu glass. */
+  background: #161616; /* Solid: this view can't blur the page. The colour of momo's menu glass. */
   border: 1px solid rgba(255, 255, 255, .11); border-radius: 12px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, .55), inset 0 1px 0 rgba(255, 255, 255, .07);
   font-size: 13px; animation: drop 0.12s cubic-bezier(.2, .7, .3, 1);
@@ -32,7 +32,7 @@ html, body { background: transparent; }
   position: relative; transition: transform var(--fast), box-shadow var(--fast);
 }
 .swatch:hover { transform: scale(1.12); }
-.swatch.active { box-shadow: 0 0 0 2px #14161c, 0 0 0 3.5px var(--swatch); }
+.swatch.active { box-shadow: 0 0 0 2px #161616, 0 0 0 3.5px var(--swatch); }
 .swatch.active::after {
   content: ""; position: absolute; left: 7px; top: 5px; width: 4px; height: 8px;
   border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg);
@@ -53,10 +53,10 @@ html, body { background: transparent; }
 }
 .switch::after {
   content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
-  background: #d6d9e0; transition: transform var(--fast);
+  background: #d9d9d9; transition: transform var(--fast);
 }
 .switch:checked { background: var(--accent); }
-.switch:checked::after { transform: translateX(14px); background: #fff; }
+.switch:checked::after { transform: translateX(14px); background: var(--panel); }
 .switch:disabled { opacity: 0.4; }
 .hint { margin: 2px 10px 6px; font-size: 12px; color: var(--muted); }
 
@@ -74,5 +74,5 @@ html, body { background: transparent; }
   background: transparent; color: var(--text); font-weight: 500;
 }
 .edit .buttons button:hover { background: var(--hover); }
-.edit .buttons .primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.edit .buttons .primary { background: var(--accent); border-color: var(--accent); color: #000; }
 .edit .buttons .primary:hover { background: #4f82ff; }
