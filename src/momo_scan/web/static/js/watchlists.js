@@ -399,8 +399,10 @@ function cycleSort(key) {
 }
 
 // The first column of a list: click to flag or unflag. Shared by the screener.
+// Outlined until flagged, then filled.
+const FLAG_CELL_SVG = `<svg class="flag" viewBox="0 0 10 12" width="9" height="11" aria-hidden="true"><path d="M1 0.5v11" stroke="currentColor" stroke-width="1.3"/><path class="flag-body" d="M1.6 1.1h6.9l-1.9 2.5 1.9 2.5H1.6z" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>`;
 export const flagCell = (symbol) =>
-  `<button class="flag-cell${isFlagged(symbol) ? " on" : ""}" data-flag="${escapeHtml(symbol)}" title="${isFlagged(symbol) ? "Unflag" : "Flag"} ${escapeHtml(ticker(symbol))}">${FLAG_SVG}</button>`;
+  `<button class="flag-cell${isFlagged(symbol) ? " on" : ""}" data-flag="${escapeHtml(symbol)}" title="${isFlagged(symbol) ? "Unflag" : "Flag"} ${escapeHtml(ticker(symbol))}">${FLAG_CELL_SVG}</button>`;
 
 function rowHtml(symbol, current, mine) {
   const quote = quotes.get(symbol);

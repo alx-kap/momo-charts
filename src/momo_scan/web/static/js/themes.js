@@ -234,8 +234,8 @@ function table(isIndustries) {
       `<th data-sort="${key}" class="${by === key ? "sorted" : ""}"${key === "from_open" ? ` title="${OPEN_TIP}"` : ""}>${key === "name" && isIndustries ? "Industry" : label}${by === key ? (sort.dir < 0 ? " ▼" : " ▲") : ""}</th>`).join("") +
     `</tr></thead><tbody>` +
     sorted.map((t) =>
-      `<tr class="th-row" data-id="${escapeHtml(t.id)}"><td class="name">${escapeHtml(t.name)} <span class="muted">${t.members}</span>` +
-      (t.tightening ? `<span class="th-tight" title="${t.tightening} tightening: above the 20 and 50-day with a 5-day range under 1.5 ADR">${t.tightening}</span>` : "") + `</td>` +
+      `<tr class="th-row" data-id="${escapeHtml(t.id)}"><td class="name"><div class="th-name"><span title="${escapeHtml(t.name)}">${escapeHtml(t.name)}</span><span class="muted">${t.members}</span>` +
+      (t.tightening ? `<span class="th-tight" title="${t.tightening} tightening: above the 20 and 50-day with a 5-day range under 1.5 ADR">${t.tightening}</span>` : "") + `</div></td>` +
       PERIODS.map((key) => cell(t, key)).join("") +
       (isIndustries ? "" : `<td>${spark(t.trend)}</td>`) +
       `<td>${t.above50}%<span class="th-bar"><i style="width:${t.above50}%"></i></span></td></tr>` +
