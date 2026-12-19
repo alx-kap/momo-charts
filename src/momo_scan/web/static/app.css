@@ -1441,7 +1441,9 @@ body:not(.mode-chart) .lg-row.chart-only { display: none; }
 .hw-row, .wl-row, .sc-line { height: var(--row-h); font-size: var(--row-fs); font-weight: var(--row-weight); font-variant-numeric: tabular-nums; }
 .hw-row:not(.hw-cols), .wl-row:not(.wl-cols), .sc-line { border-bottom: 1px solid var(--row-rule); }
 .hw-row:not(.hw-cols):hover, .wl-row:not(.wl-cols):hover, .sc-line:hover { background: var(--row-hover); }
-.hw-row.active, .wl-row.active, .sc-line.active { background: var(--row-on); }
+/* :hover too, so a hovered selected row keeps one colour; its pinned cells paint --row-on. */
+.hw-row.active, .wl-row.active, .sc-line.active,
+.hw-row.active:hover, .wl-row.active:hover, .sc-line.active:hover { background: var(--row-on); }
 .hw-cols, .wl-cols, .sc-colhead { height: var(--head-h); font-size: var(--head-fs); font-weight: 400; border-bottom: 1px solid var(--line-strong); }
 .hw-row > .sym, .wl-row > .sym, .sc-line > .sym { font-size: var(--row-sym-fs); font-weight: 600; }
 .hw-row .num, .wl-row .num, .wl-row .ind { font-size: var(--row-fs); }
