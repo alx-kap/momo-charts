@@ -1129,9 +1129,7 @@ button.mini.active { border-color: rgba(61, 116, 255, .55); color: var(--text-hi
 .hw-row > .num, .hw-cols > [data-sort]:not([data-sort="symbol"]) { text-align: right; }
 .hw-row > .num, .hw-row > .sym { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .hw-row > .num.l, .hw-cols > [data-sort][data-col=industry] { text-align: left !important; }
-.compact-sidebar #side-home .hw-row { grid-template-columns: 14px minmax(52px, 1fr) 60px 56px 14px; gap: 4px; padding-left: 6px; padding-right: 6px; }
-.compact-sidebar #side-home .hw-row > :nth-child(n+5):not(:last-child) { display: none; }
-.compact-sidebar #side-home .hw-row > :last-child { grid-column: -2; }
+.compact-sidebar #side-home .hw-row { gap: 4px; padding-left: 6px; padding-right: 6px; }
 .compact-sidebar #side-home .hw-head { padding-left: 8px; padding-right: 8px; }
 .compact-sidebar #details { padding-left: 10px; padding-right: 10px; }
 .hw-row:hover { background: var(--hover); }
@@ -1176,7 +1174,31 @@ button.mini.active { border-color: rgba(61, 116, 255, .55); color: var(--text-hi
 .hw-cols { cursor: default; font-size: 11px; color: var(--muted); letter-spacing: .3px; padding-top: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
 .hw-cols:hover { background: none; }
 .in-scan { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
-#wl-rows { flex: 1; overflow-y: auto; padding: 2px 0 6px; min-height: 80px; }
+#wl-rows { flex: 1; overflow: auto; padding: 2px 0 6px; min-height: 80px; }
+/* Columns that don't fit the sidebar scroll sideways under a pinned flag and Symbol; the header
+   follows the rows. --wl-sum is the columns' widths, set with --wl-grid. */
+#wl-head { flex: none; overflow: hidden; }
+#wl-head > .hw-row, #wl-rows > .hw-row, #wl-rows > .hw-sec {
+  min-width: calc(var(--wl-sum, 0px) + var(--wl-gaps, 0) * 6px + 28px);
+}
+.compact-sidebar #wl-head > .hw-row, .compact-sidebar #wl-rows > .hw-row, .compact-sidebar #wl-rows > .hw-sec {
+  min-width: calc(var(--wl-sum, 0px) + var(--wl-gaps, 0) * 4px + 14px);
+}
+/* The pinned cells reach over the row's padding and the gaps beside them, so nothing scrolls
+   through; their background is the row's own. */
+#wl-head > .hw-row > :nth-child(-n+2), #wl-rows > .hw-row > :nth-child(-n+2) {
+  position: sticky; z-index: 1; margin-right: -6px; padding-right: 6px;
+  background: linear-gradient(var(--row-bg, transparent), var(--row-bg, transparent)), var(--panel);
+}
+#wl-head > .hw-row > :first-child, #wl-rows > .hw-row > :first-child { left: 0; width: auto; margin-left: -12px; padding-left: 12px; }
+#wl-head > .hw-row > :nth-child(2), #wl-rows > .hw-row > :nth-child(2) { left: 34px; }
+.compact-sidebar #wl-head > .hw-row > :nth-child(-n+2), .compact-sidebar #wl-rows > .hw-row > :nth-child(-n+2) { margin-right: -4px; padding-right: 4px; }
+.compact-sidebar #wl-head > .hw-row > :first-child, .compact-sidebar #wl-rows > .hw-row > :first-child { margin-left: -6px; padding-left: 6px; }
+.compact-sidebar #wl-head > .hw-row > :nth-child(2), .compact-sidebar #wl-rows > .hw-row > :nth-child(2) { left: 26px; }
+#wl-rows > .hw-row.active > :first-child { box-shadow: inset 2px 0 0 var(--accent); }
+#side-home.wl-across #wl-head > .hw-row > :nth-child(2), #side-home.wl-across #wl-rows > .hw-row > :nth-child(2) { box-shadow: 1px 0 0 var(--line); }
+#wl-rows > .hw-row:hover { --row-bg: var(--hover); }
+#wl-rows > .hw-row.active { --row-bg: var(--accent-soft); }
 .hw-empty { padding: 14px 12px; color: var(--muted); line-height: 1.6; }
 #details { border-top: 1px solid var(--line); padding: 16px 18px; flex: none; max-height: 55%; overflow-y: auto; }
 #details:empty, #rv-details:empty { display: none; }

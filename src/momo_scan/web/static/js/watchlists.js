@@ -85,13 +85,14 @@ const offered = (key) => COLUMNS[key] && (!COLUMNS[key].live || Boolean(state.me
 const columns = () => (data.columns || DEFAULT_COLUMNS).filter(offered);
 // Widths you've dragged win over the defaults; double-click a grip to forget one.
 const widthOf = (key) => Math.max(44, (data.widths && data.widths[key]) || (key === "symbol" ? 84 : parseInt(COLUMNS[key].width, 10)));
-// Columns keep their widths from the left (squeezing together only when the sidebar is too
-// narrow); the last one stretches to the remove button, so it has no grip of its own.
-const track = (key) => `minmax(44px, ${widthOf(key)}px)`;
-const stretch = (key) => `minmax(${widthOf(key)}px, 1fr)`;
-const gridOf = () => {
+// Columns keep their widths; the last one stretches to the remove button, so it has no grip of
+// its own. When they don't all fit, the list scrolls sideways (the flag and Symbol stay put).
+const setGrid = () => {
   const keys = ["symbol", ...columns()];
-  return `16px ${keys.map((key, i) => (i === keys.length - 1 ? stretch(key) : track(key))).join(" ")} 16px`;
+  const side = $("side-home").style;
+  side.setProperty("--wl-grid", `16px ${keys.map((key, i) => (i === keys.length - 1 ? `minmax(${widthOf(key)}px, 1fr)` : `${widthOf(key)}px`)).join(" ")} 16px`);
+  side.setProperty("--wl-sum", `${keys.reduce((sum, key) => sum + widthOf(key), 32)}px`);
+  side.setProperty("--wl-gaps", keys.length + 1);
 };
 
 // The list as shown: sections in order, each sorted by the list's sort column.
@@ -382,7 +383,7 @@ function renderHeader(list) {
     `<span data-sort="symbol" data-col="symbol">Symbol${arrow("symbol")}${keys.length > 1 ? gripHtml(false) : ""}</span>` +
     columns().map((key) => `<span data-sort="${key}" data-col="${key}" draggable="true"${COLUMNS[key].title ? ` title="${escapeHtml(COLUMNS[key].title)}"` : ""}>${key === "buzz" ? buzzLabel({ session: buzzSession() }) : COLUMNS[key].label}${arrow(key)}${key === keys[keys.length - 1] ? "" : gripHtml(false)}</span>`).join("") +
     `<span></span>`;
-  $("side-home").style.setProperty("--wl-grid", gridOf());
+  setGrid();
 }
 
 // Click a header: descending first for numbers (A–Z for symbols), then flipped, then off.
@@ -441,7 +442,11 @@ function renderRows() {
   // keeps the list where you left it.
   const shown = $("wl-rows").querySelector(".found") || $("wl-rows").querySelector(".active");
   const reveal = shown ? `${list.id}|${shown.dataset.symbol}` : "";
-  if (shown && reveal !== revealed) shown.scrollIntoView({ block: "nearest" });
+  if (shown && reveal !== revealed) {
+    const across = $("wl-rows").scrollLeft;
+    shown.scrollIntoView({ block: "nearest" });
+    $("wl-rows").scrollLeft = across;
+  }
   revealed = reveal;
 }
 
@@ -1124,11 +1129,10 @@ export function bindWatchlists() {
 
   bindColumns($("wl-cols"), {
     width: widthOf,
-    room: () => $("wl-cols").querySelector("[data-col]:nth-last-child(2)").getBoundingClientRect().width - 44,
     setWidth(key, px, final) {
       data.widths = { ...data.widths, [key]: px };
       if (px == null) delete data.widths[key];
-      $("side-home").style.setProperty("--wl-grid", gridOf());
+      setGrid();
       if (final) save();
     },
     move(key, target) {
@@ -1138,6 +1142,16 @@ export function bindWatchlists() {
       renderWatchlists();
     },
   });
+  // The header follows the rows sideways, and a sideways scroll on it scrolls them.
+  $("wl-rows").addEventListener("scroll", () => {
+    $("wl-head").scrollLeft = $("wl-rows").scrollLeft;
+    $("side-home").classList.toggle("wl-across", $("wl-rows").scrollLeft > 0);
+  });
+  $("wl-head").addEventListener("wheel", (event) => {
+    if (!event.deltaX && !event.shiftKey) return;
+    event.preventDefault();
+    $("wl-rows").scrollLeft += event.deltaX || event.deltaY;
+  }, { passive: false });
   $("wl-cols").addEventListener("contextmenu", (event) => {
     const head = event.target.closest("[data-col]");
     if (wantsMenu(event)) headerMenu(event, head ? head.dataset.col : null);
