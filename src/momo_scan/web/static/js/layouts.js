@@ -1,58 +1,97 @@
-import { $, api, escapeHtml, store, toast } from "./util.js";
+import { $, escapeHtml, store, toast } from "./util.js";
 import { loadProfile, profileSnapshot } from "./chartsettings.js";
 import { panels, setPanels } from "./rails.js";
 import { setSideWidth, sideWidth } from "./sidebar.js";
+import { fromOld, panelsOn, setWorkspace, workspaceSnapshot } from "./panels.js";
 import { confirmDialog, promptDialog } from "./dialog.js";
 import { openMenu, svgIcon } from "./contextmenu.js";
+import { savedDoc } from "./saved.js";
+import { equal, mergeLayout } from "./synced.js";
 
 // Saved layouts, as TradingView has them: a name for the way the chart is set up. A layout keeps
 // the arrangement (one chart or two, their timeframes and sync), each chart's look and
-// indicators, and the open panels with the sidebar's width. Not symbols or drawings: those
+// indicators, and the open panels with the sidebar's width (with the Panels workspace on, the whole
+// workspace: docs/panels.md). Not symbols or drawings: those
 // follow what you're looking at. The open layout saves as you change things (Autosave, on by
 // default); with it off, changes wait for Save. Layouts follow the account; which one is open
-// is per computer. The Layouts button, beside the split-view one, lists them.
+// is per computer. Several windows can have the same layout open: each saves only the parts it
+// changed, and the newest is applied when a page loads. The Layouts button, beside the split-view one, lists them.
 
 const MAX = 40;
-let data = normalise(store.get("layouts", null)); // { items: [{ id, name, savedAt, data }], savedAt }
 let active = store.get("layoutActive", null);
 let autosave = store.get("layoutAutosave", true);
 let dirty = false; // the open layout differs from what's saved (autosave off)
 let busy = false; // a layout is being applied: its changes aren't edits
-let app = null; // main.js: { arrangement(), arrange(snapshot) }
+let app = null; // main.js: { arrangement(), arrange(snapshot), chartMode() }
 let timer = 0;
+let applied = null; // the open layout as this window last applied or saved it
+let settled = false; // the newest copy of the open layout is on screen (false while loading)
+let ready = null; // resolves once the server's layouts are in
 
 function normalise(value) {
   const items = Array.isArray(value?.items) ? value.items.filter((item) => item && item.id && item.data) : [];
   return { items, savedAt: value?.savedAt || "" };
 }
 
+// The same layout changed in two windows: each part goes to the one that changed it.
+const mergeItem = (base, mine, theirs) => ({
+  ...theirs, ...mine,
+  name: mine.name === base?.name ? theirs.name : mine.name,
+  savedAt: mine.savedAt > theirs.savedAt ? mine.savedAt : theirs.savedAt,
+  data: mergeLayout(base?.data, mine.data, theirs.data),
+});
+
+const doc = savedDoc("layouts", {
+  label: "layouts", normalise, item: mergeItem, delay: 500,
+  changed: () => {
+    if (active && settled && !find(active)) setActive(null); // deleted in another window
+    // Changed in another window: not what's on this screen, so the next load applies it.
+    const item = activeItem();
+    if (item && settled && applied && !equal(item.data, applied)) store.set("layoutSeen", { id: item.id, savedAt: "" });
+    render();
+  },
+  leaving: () => { if (timer) keepChanges(); }, // a change made in the last moment still goes in
+});
+const data = doc.value; // { items: [{ id, name, savedAt, data }], savedAt }, changed in place
+
 const find = (id) => data.items.find((item) => item.id === id);
 const activeItem = () => (active ? find(active) : null);
 
-let saveTimer = 0;
-function persist() {
-  data.savedAt = new Date().toISOString();
-  store.set("layouts", data);
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    api("/api/settings/layouts", { method: "PUT", body: JSON.stringify(data) })
-      .catch((error) => toast(`Couldn't save layouts: ${error.message}`));
-  }, 500);
+const persist = () => doc.save();
+
+export function syncLayouts() {
+  const known = activeItem(); // this browser's copy, from before the server answers
+  const before = known && { savedAt: known.savedAt, data: structuredClone(known.data) };
+  ready = doc.pull().then(() => {
+    if (active && !find(active)) setActive(null);
+    render();
+    return before;
+  });
 }
 
-export async function syncLayouts() {
-  try {
-    const { value } = await api("/api/settings/layouts");
-    if (value && (value.savedAt || "") > (data.savedAt || "")) {
-      data = normalise(value);
-      store.set("layouts", data);
-    } else if (!value && data.items.length) {
-      persist();
+// The page has loaded, or came back to Chart mode: if the open layout was changed elsewhere since
+// this browser last showed it, show it as it is now, rather than save the old set-up over it.
+export async function settleLayout() {
+  if (settled || !app || !ready) return;
+  const before = await ready;
+  const item = activeItem();
+  if (settled) return;
+  if (item) {
+    const seen = store.get("layoutSeen", null);
+    const shown = seen?.id === item.id ? seen.savedAt : before?.savedAt;
+    if (shown !== item.savedAt || (before && !equal(before.data, item.data))) {
+      if (!app.chartMode()) return; // applied when Chart mode opens
+      if (!autosave && before && !equal(capture(), before.data)) dirty = true; // unsaved changes stay
+      else await apply(item.data);
     }
-  } catch {}
-  if (active && !find(active)) setActive(null);
+    applied = structuredClone(item.data);
+    if (!dirty) markSeen(item);
+  }
+  settled = true;
   render();
 }
+
+const markSeen = (item) => store.set("layoutSeen", { id: item.id, savedAt: item.savedAt });
 
 // ---------- capturing and applying ----------
 
@@ -60,6 +99,7 @@ const capture = () => ({
   arrangement: app.arrangement(),
   charts: { left: profileSnapshot("chart"), right: profileSnapshot("chart_right") },
   panels: { ...panels(), width: sideWidth() },
+  ...(panelsOn() ? { workspace: workspaceSnapshot() } : {}),
 });
 
 async function apply(snapshot) {
@@ -68,7 +108,9 @@ async function apply(snapshot) {
     loadProfile("chart", snapshot.charts.left);
     loadProfile("chart_right", snapshot.charts.right);
     setPanels(snapshot.panels);
-    if (snapshot.panels.width) setSideWidth(snapshot.panels.width);
+    // A layout saved before panels opens as its right panel did.
+    if (panelsOn()) setWorkspace(snapshot.workspace || fromOld(snapshot.panels));
+    else if (snapshot.panels.width) setSideWidth(snapshot.panels.width);
     await app.arrange(snapshot.arrangement);
   } finally {
     busy = false;
@@ -80,30 +122,42 @@ async function apply(snapshot) {
 function setActive(id) {
   active = id;
   dirty = false;
+  applied = activeItem() ? structuredClone(activeItem().data) : null;
   store.set("layoutActive", id);
+  if (activeItem()) markSeen(activeItem());
 }
-
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 // Something about the chart changed: save it into the open layout, or mark the layout unsaved.
 function touch() {
-  if (busy || !app) return;
+  if (busy || !app || !settled) return;
   clearTimeout(timer);
   timer = setTimeout(() => {
-    const item = activeItem();
-    if (!item || busy) return;
-    const now = capture();
-    if (same(now, item.data)) dirty = false;
-    else if (autosave) writeInto(item, now);
-    else dirty = true;
+    keepChanges();
     render();
   }, 600);
 }
 
-function writeInto(item, snapshot) {
-  item.data = snapshot;
+function keepChanges() {
+  clearTimeout(timer);
+  timer = 0;
+  const item = activeItem();
+  if (!item || busy || !settled) return;
+  const now = capture();
+  if (!autosave) dirty = !equal(mergeLayout(null, now, item.data), item.data);
+  else if (!equal(mergeLayout(applied, now, applied), applied)) writeInto(item, now, applied);
+}
+
+// Save the chart as it is into a layout: only the parts changed since `since`, or all of it. The
+// panels' places are kept when this window has no panels.
+function writeInto(item, snapshot, since = null) {
+  item.data = mergeLayout(since, snapshot, item.data);
   item.savedAt = new Date().toISOString();
-  dirty = false;
+  if (item.id === active) {
+    dirty = false;
+    applied = mergeLayout(null, snapshot, applied);
+    // Another window's changes to it aren't on this screen: the next load brings them.
+    if (equal(applied, item.data)) markSeen(item);
+  }
   persist();
   flashSaved();
 }
@@ -149,16 +203,14 @@ export async function saveAs() {
 }
 
 export async function openLayout(id) {
+  if (!app.chartMode()) await app.toChart(); // from Daily review or Practice
   const item = find(id);
-  if (!item || id === active) return;
+  if (!item || id === active || !app.chartMode()) return;
   if (dirty && !autosave && !(await confirmDialog({
     title: `Leave “${activeItem().name}”?`, message: "It has changes you haven't saved.", ok: "Leave", danger: true,
   }))) return;
-  const leaving = activeItem();
-  if (leaving && autosave) { // a change made in the last moment still goes in
-    const now = capture();
-    if (!same(now, leaving.data)) writeInto(leaving, now);
-  }
+  if (autosave) keepChanges(); // a change made in the last moment still goes in
+  settled = true;
   setActive(id);
   render();
   await apply(item.data);
@@ -208,6 +260,7 @@ async function revert() {
   const item = activeItem();
   if (!item) return;
   dirty = false;
+  applied = structuredClone(item.data);
   await apply(item.data);
   render();
 }
@@ -286,11 +339,10 @@ function bindMenu() {
   $("layouts-save").addEventListener("click", saveNow);
   $("layouts-button").addEventListener("click", (event) => {
     event.currentTarget.blur();
-    render();
-    menu.hidden = !menu.hidden;
+    toggleLayoutsMenu();
   });
   document.addEventListener("pointerdown", (event) => {
-    if (!menu.hidden && !event.target.closest(".layouts-wrap, .ctx-root, .dlg-back")) menu.hidden = true;
+    if (!menu.hidden && !event.target.closest(".layouts-wrap, #sb-layout, .ctx-root, .dlg-back")) menu.hidden = true;
   });
   $("lm-auto").addEventListener("change", (event) => {
     autosave = event.target.checked;
@@ -310,8 +362,23 @@ export const layoutCommands = () => [
 export function bindLayouts(hooks) {
   app = hooks;
   bindMenu();
-  store.watch(["layout", "interval", "chart", "chart_right", "rightPanel", "leftPanel", "sideWidth"], touch);
+  store.watch(["layout", "interval", "chart", "chart_right", "rightPanel", "leftPanel", "sideWidth", "workspace"], touch);
   render();
+}
+
+// Open or close the menu: under its button, or above `anchor` (the status bar's layout name).
+export function toggleLayoutsMenu(anchor = null) {
+  const menu = $("layouts-menu");
+  const up = Boolean(anchor);
+  if (!menu.hidden && menu.classList.contains("up") === up) { menu.hidden = true; return; }
+  render();
+  menu.classList.toggle("up", up);
+  menu.style.left = menu.style.bottom = "";
+  menu.hidden = false;
+  if (!up) return;
+  const rect = anchor.getBoundingClientRect();
+  menu.style.left = `${Math.max(8, Math.min(rect.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 8))}px`;
+  menu.style.bottom = `${innerHeight - rect.top + 6}px`;
 }
 
 export const layoutsMenuOpen = () => !$("layouts-menu").hidden;

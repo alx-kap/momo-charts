@@ -8,6 +8,7 @@ scanner or its rankings.
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from datetime import UTC, date, datetime
 from statistics import median
 from typing import Any
@@ -165,17 +166,52 @@ async def theme_strength(
 
 INDUSTRY_MIN_DVOL = 10.0  # $M a day (20d avg): thinner stocks would swing an industry's median
 INDUSTRY_MIN_MEMBERS = 4
+NEAR_HIGH = 5.0  # percent under the 52-week high that counts as near it
+# The composite RS: each period's percentile among industries, weighted toward 3 months.
+RS_WEIGHTS = {"m1": 0.25, "m3": 0.5, "m6": 0.25}
+
+
+def _share(members: list[dict[str, Any]], test: Any) -> int:
+    return round(100.0 * sum(bool(test(row)) for row in members) / len(members))
+
+
+def _percentiles(values: list[float | None]) -> list[float | None]:
+    """Each value's percentile (0-100, ties share the middle) among the values present."""
+    ordered = sorted(value for value in values if value is not None)
+    if not ordered:
+        return [None] * len(values)
+    return [None if value is None else 100.0 * (bisect_left(ordered, value)
+                                                + bisect_right(ordered, value)) / 2 / len(ordered)
+            for value in values]
+
+
+def _rs(industries: list[dict[str, Any]], suffix: str = "") -> list[int | None]:
+    """A 1-99 rank of the RS_WEIGHTS blend of each period's percentile; a period an industry
+    lacks drops out of its blend."""
+    columns = {key: _percentiles([row[key + suffix] for row in industries]) for key in RS_WEIGHTS}
+    scores: list[float | None] = []
+    for i in range(len(industries)):
+        have = {key: columns[key][i] for key in RS_WEIGHTS if columns[key][i] is not None}
+        weight = sum(RS_WEIGHTS[key] for key in have)
+        scores.append(sum(RS_WEIGHTS[key] * value for key, value in have.items()) / weight
+                      if weight else None)
+    return [None if score is None else max(1, min(99, round(score)))
+            for score in _percentiles(scores)]
 
 
 def industry_strength(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Strength by industry, from the screener's table: the same median returns, share above the
-    50-day and tightening count as a theme, over each industry's liquid common stocks."""
+    50-day and tightening count as a theme, over each industry's liquid common stocks; with 6M,
+    breadth, a composite RS rank (1-99) and how far that rank moved in a week."""
 
     groups: dict[str, list[dict[str, Any]]] = {}
+    everyone: dict[str, int] = {}
     for row in rows:
-        if row["etf"] or row["industry"] == "Unknown" or row["dvol"] < INDUSTRY_MIN_DVOL:
+        if row["etf"] or row["industry"] == "Unknown":
             continue
-        groups.setdefault(row["industry"], []).append(row)
+        everyone[row["industry"]] = everyone.get(row["industry"], 0) + 1
+        if row["dvol"] >= INDUSTRY_MIN_DVOL:
+            groups.setdefault(row["industry"], []).append(row)
     industries = []
     for name, members in sorted(groups.items()):
         if len(members) < INDUSTRY_MIN_MEMBERS:
@@ -199,13 +235,24 @@ def industry_strength(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "id": name,
             "name": name,
             "members": len(members),
-            **{key: _median([row[src] for row in members])
+            "count": everyone[name],
+            **{key: _median([row.get(src) for row in members])
                for key, src in (("from_open", "from_open"), ("d1", "chg"), ("w1", "w1"),
-                                ("m1", "m1"), ("m3", "m3"))},
-            "above50": round(100.0 * sum(bool(r["d50"] and r["d50"] > 0) for r in members)
-                             / len(members)),
+                                ("m1", "m1"), ("m3", "m3"), ("m6", "m6"), ("m1_wk", "m1_wk"),
+                                ("m3_wk", "m3_wk"), ("m6_wk", "m6_wk"))},
+            "above20": _share(members, lambda r: r.get("d20") and r["d20"] > 0),
+            "above50": _share(members, lambda r: r.get("d50") and r["d50"] > 0),
+            "above200": _share(members, lambda r: r.get("d200") and r["d200"] > 0),
+            "near_high": _share(members, lambda r: r.get("from_high") is not None
+                                and r["from_high"] <= NEAR_HIGH),
             "tightening": sum(stock["tightening"] for stock in stocks),
             "stocks": sorted(stocks, key=lambda stock: -(stock["m1"] if stock["m1"] is not None
                                                           else -999)),
         })
+    for industry, now, then in zip(industries, _rs(industries), _rs(industries, "_wk"),
+                                   strict=True):
+        industry["rs"] = now
+        industry["rs_chg"] = now - then if now is not None and then is not None else None
+        for key in ("m1_wk", "m3_wk", "m6_wk"):
+            del industry[key]
     return {"as_of": max((row["date"] for row in rows), default=None), "industries": industries}

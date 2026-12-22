@@ -1,8 +1,9 @@
 import { $, store } from "./util.js";
 import { scheduleCallouts } from "./chart.js";
+import { panelsOn } from "./panels.js";
 
 // The right sidebar's width: drag the separator between it and the chart, as in TradingView.
-// Remembered per device; a double-click puts it back.
+// Remembered per device; a double-click puts it back. The Panels workspace sizes its own zones.
 
 const DEFAULT = 340;
 const MIN = 260;
@@ -29,6 +30,7 @@ export const sideWidth = () => store.get("sideWidth", DEFAULT);
 export const setSideWidth = (width) => store.set("sideWidth", apply(width));
 
 export function bindSidebar() {
+  if (panelsOn()) return;
   const handle = $("side-resizer");
   apply(store.get("sideWidth", DEFAULT));
   handle.addEventListener("pointerdown", (event) => {
@@ -49,5 +51,10 @@ export function bindSidebar() {
   };
   handle.addEventListener("pointerup", stop);
   handle.addEventListener("pointercancel", stop);
+  // A missed pointerup (capture lost): stop following, keeping the width it had.
+  handle.addEventListener("lostpointercapture", () => {
+    handle.classList.remove("drag");
+    document.body.classList.remove("resizing");
+  });
   handle.addEventListener("dblclick", () => store.set("sideWidth", apply(DEFAULT)));
 }

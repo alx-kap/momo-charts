@@ -83,6 +83,7 @@ export function bindFloatDrag(el, { grip, position, save }) {
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", up);
     handle.addEventListener("pointercancel", up);
+    handle.addEventListener("lostpointercapture", up, { once: true }); // a missed pointerup
   });
 }
 

@@ -133,20 +133,45 @@ class Storage:
         ]
 
 
-    def save_setting(self, key: str, value: Any, user: str = OWNER) -> None:
+    def save_setting(
+        self, key: str, value: Any, user: str = OWNER, base: str | None = None
+    ) -> str | None:
+        """Save and return the new version. With `base` (the version the change started from,
+        "" for none yet), None and nothing saved when the stored one is no longer that."""
+        version, text = datetime.now(UTC).isoformat(), json.dumps(value)
         with self.connection:
-            self.connection.execute(
-                """
-                INSERT INTO settings(user_id, key, updated_at, value_json) VALUES(?, ?, ?, ?)
-                ON CONFLICT(user_id, key) DO UPDATE SET
-                    updated_at=excluded.updated_at, value_json=excluded.value_json
-                """,
-                (user, key, datetime.now(UTC).isoformat(), json.dumps(value)),
-            )
+            if base:
+                saved = self.connection.execute(
+                    "UPDATE settings SET updated_at=?, value_json=? "
+                    "WHERE user_id=? AND key=? AND updated_at=?",
+                    (version, text, user, key, base),
+                )
+            else:
+                clash = "NOTHING" if base == "" else (
+                    "UPDATE SET updated_at=excluded.updated_at, value_json=excluded.value_json"
+                )
+                saved = self.connection.execute(
+                    "INSERT INTO settings(user_id, key, updated_at, value_json) "
+                    f"VALUES(?, ?, ?, ?) ON CONFLICT(user_id, key) DO {clash}",
+                    (user, key, version, text),
+                )
+        return version if saved.rowcount else None
+
+    def settings_of_all(self, key: str) -> list[tuple[str, Any, str]]:
+        """Every account's copy of a setting: (account, value, version)."""
+        return [
+            (row["user_id"], json.loads(row["value_json"]), row["updated_at"])
+            for row in self.connection.execute(
+                "SELECT user_id, value_json, updated_at FROM settings WHERE key=?", (key,))
+        ]
 
     def load_setting(self, key: str, user: str = OWNER) -> Any:
+        return self.load_versioned_setting(key, user)[0]
+
+    def load_versioned_setting(self, key: str, user: str = OWNER) -> tuple[Any, str]:
+        """A setting and its version: when it was last saved, "" if never."""
         row = self.connection.execute(
-            "SELECT value_json FROM settings WHERE user_id=? AND key=?", (user, key)
+            "SELECT value_json, updated_at FROM settings WHERE user_id=? AND key=?", (user, key)
         ).fetchone()
-        return json.loads(row["value_json"]) if row else None
+        return (json.loads(row["value_json"]), row["updated_at"]) if row else (None, "")
 

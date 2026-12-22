@@ -20,7 +20,7 @@ export const menuOpen = () => stack.length > 0;
 // True when this right-click should get the app's menu: not on a text field, not with Shift.
 export const wantsMenu = (event) => !event.shiftKey && !event.target.closest("input, textarea, select, [contenteditable]");
 
-export function openMenu(event, items, from = null) {
+export function openMenu(event, items, from = null, align = "left") {
   closeMenu();
   const entries = items.filter(Boolean);
   if (!entries.some((item) => item.run || item.items)) return;
@@ -30,7 +30,7 @@ export function openMenu(event, items, from = null) {
   root = document.createElement("div");
   root.className = "ctx-root";
   document.body.append(root);
-  push(entries, { x: event.clientX, y: event.clientY });
+  push(entries, { x: event.clientX, y: event.clientY, align });
 }
 
 export function closeMenu() {
@@ -49,6 +49,7 @@ const ticked = (items) => items.some((item) => item.checked !== undefined) && !i
 function itemHtml(item, index, lead) {
   if (item === "-") return `<div class="ctx-sep"></div>`;
   if (item.heading) return `<div class="ctx-head">${escapeHtml(item.heading)}</div>`;
+  if (item.swatch) return `<button class="ctx-item ctx-swatch" data-i="${index}" aria-label="${escapeHtml(item.label)}" aria-pressed="${!!item.checked}" style="--c:${item.swatch}"></button>`;
   const classes = ["ctx-item", item.danger ? "danger" : "", item.checked && !lead ? "checked" : ""].filter(Boolean).join(" ");
   return `<button class="${classes}" data-i="${index}"${item.disabled ? " disabled" : ""}>` +
     `<span class="ctx-icon">${lead ? (item.checked ? "✓" : "") : item.icon || ""}</span><span class="ctx-label">${escapeHtml(item.label)}</span>` +
@@ -62,10 +63,17 @@ function push(items, at, parentItem = null) {
   const lead = ticked(items);
   el.className = `ctx-menu${parentItem ? " sub" : ""}`;
   el.innerHTML = items.map((item, index) => itemHtml(item, index, lead)).join("");
+  const first = el.querySelector(".ctx-swatch");
+  if (first) {
+    el.classList.add("palette");
+    el.style.setProperty("--swatches", items.filter((item) => item.swatch).length);
+    first.insertAdjacentHTML("beforebegin", '<div class="ctx-colour">Link colour<span></span></div>');
+  }
   root.append(el);
   const { offsetWidth: width, offsetHeight: height } = el; // not the box: it is mid-animation
   let x = at ? at.x : 0;
   let y = at ? at.y : 0;
+  if (at?.align === "right") x -= width;
   if (parentItem) {
     const box = parentItem.getBoundingClientRect();
     x = box.right + 2 + width > innerWidth ? box.left - width - 2 : box.right + 2;
@@ -74,6 +82,7 @@ function push(items, at, parentItem = null) {
   el.style.left = `${Math.max(4, Math.min(x, innerWidth - width - 4))}px`;
   el.style.top = `${Math.max(4, Math.min(y, innerHeight - height - 4))}px`;
   stack.push({ el, items, lead, active: -1 });
+  if (first) focusItem(stack[stack.length - 1], null);
   return stack[stack.length - 1];
 }
 
@@ -87,6 +96,11 @@ function focusItem(level, button) {
   for (const other of level.el.querySelectorAll(".ctx-item.active")) other.classList.remove("active");
   if (button) button.classList.add("active");
   level.active = button ? Number(button.dataset.i) : -1;
+  const caption = level.el.querySelector(".ctx-colour span");
+  if (caption) {
+    const hover = level.items[level.active];
+    caption.textContent = (hover?.swatch ? hover : level.items.find((item) => item.swatch && item.checked))?.label || "";
+  }
 }
 
 // Hovering or entering a submenu item opens it; any other item closes what's deeper.
@@ -159,6 +173,11 @@ document.addEventListener("keydown", (event) => {
     stop();
     const step = event.key === "ArrowDown" ? 1 : -1;
     focusItem(level, list[(at + step + list.length) % list.length]);
+  } else if (["ArrowLeft", "ArrowRight"].includes(event.key) && list[at]?.classList.contains("ctx-swatch")) {
+    stop();
+    const next = list[at + (event.key === "ArrowRight" ? 1 : -1)];
+    if (next?.classList.contains("ctx-swatch")) focusItem(level, next);
+    else if (event.key === "ArrowLeft" && depth) popTo(depth);
   } else if (event.key === "ArrowRight") {
     stop();
     const button = list[at];

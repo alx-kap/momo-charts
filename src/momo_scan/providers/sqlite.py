@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 from momo_scan.config import ProviderConfig, RegimeConfig
 from momo_scan.models import Bar
+from momo_scan.splits import Split, history_adjusted
 
 REQUIRED_COLUMNS = {
     "ohlcv": {"ticker", "date", "open", "high", "low", "close", "volume"},
@@ -221,6 +222,58 @@ class LocalSQLiteProvider:
             (start.isoformat(), end.isoformat()),
         ).fetchall()
         return [date.fromisoformat(str(row[0])) for row in rows]
+
+    async def splits_since(self, tickers: set[str], since: date) -> list[Split]:
+        """Splits of these stocks that came, or were worked into the older bars, since a day.
+        One whose older bars still have the step in them is left out until they don't."""
+        db = self._db()
+        tables = {str(row[0]) for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE name IN ('splits', 'splits_applied')")}
+        if "splits" not in tables:  # momo's own store fetches a split stock's history again
+            return []
+        applied = {
+            (str(row[0]), str(row[1])): str(row[2]) for row in db.execute(
+                "SELECT ticker, date, applied_at FROM splits_applied WHERE applied_at>=?",
+                (since.isoformat(),))
+        } if "splits_applied" in tables else {}
+        found = []
+        for name in sorted(tickers):
+            stored = name.replace(".", "-")
+            for row in db.execute(
+                "SELECT date, ratio FROM splits WHERE ticker=? AND ratio>0 ORDER BY date", (stored,)
+            ).fetchall():
+                day, ratio = str(row[0]), float(row[1])
+                at = applied.get((stored, day))
+                if (day < since.isoformat() and at is None) or ratio == 1:
+                    continue
+                after = db.execute("SELECT close FROM ohlcv WHERE ticker=? AND date>=? "
+                                   "ORDER BY date LIMIT 1", (stored, day)).fetchone()
+                before = db.execute("SELECT close FROM ohlcv WHERE ticker=? AND date<? "
+                                    "ORDER BY date DESC LIMIT 1", (stored, day)).fetchone()
+                if not (after and before and after[0] and before[0]):
+                    continue
+                if at is None and not history_adjusted(before[0], after[0], ratio):
+                    continue
+                found.append(Split(
+                    name, date.fromisoformat(day), ratio,
+                    datetime.fromisoformat(at).astimezone() if at else None,  # stored as local time
+                ))
+        return found
+
+    def close_on(self, ticker: str, day: str) -> float | None:
+        """The close of a day, or of the last session before it."""
+        row = self._db().execute(
+            "SELECT close FROM ohlcv WHERE ticker=? AND date<=? AND close>0 "
+            "ORDER BY date DESC LIMIT 1", (ticker.replace(".", "-"), day)).fetchone()
+        return float(row[0]) if row else None
+
+    async def session_stamp(self, day: date) -> tuple[Any, ...]:
+        """Changes whenever the day's bars do: the archive fills in stages after the close and
+        corrects itself later. A few milliseconds."""
+        return tuple(self._db().execute(
+            "SELECT COUNT(*), TOTAL(close), TOTAL(volume) FROM ohlcv WHERE date=?",
+            (day.isoformat(),),
+        ).fetchone())
 
     def _load_snapshot(self, as_of: date) -> None:
         if self._snapshot_date == as_of:

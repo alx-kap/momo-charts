@@ -1,6 +1,8 @@
 import { FUNDAMENTAL_KEYS, FUNDAMENTAL_LABELS, ensureSummaries, fundamentalText, summaryOf } from "./fundamental-columns.js";
 import { $, api, escapeHtml, fmtBig, fmtPct, fmtPrice, store, ticker, toast } from "./util.js";
 import { actions, state } from "./state.js";
+import { savedDoc } from "./saved.js";
+import { HeldOrder } from "./heldorder.js";
 import { columnItems, openMenu, wantsMenu } from "./contextmenu.js";
 import { confirmDialog, promptDialog } from "./dialog.js";
 import { CHART_BARS, series, showLive, warmSymbol } from "./feed.js";
@@ -8,12 +10,15 @@ import { bindColumns, gripHtml, moved } from "./columns.js";
 import { askSymbolsPanel, pickAddTo, pickWatchlist } from "./listpicker.js";
 import { fundamentalsTable } from "./earnings.js";
 import {
-  buzzLabel, buzzSession, buzzText, buzzTitle, extendedQuote, extendedVolume, flashCell, liveNow,
+  buzzLabel, buzzSession, buzzText, buzzTitle, extendedQuote, extendedVolume, flashCell, liveNow, liveStatus,
   onLiveBuzz, onLiveQuotes, onLiveStatus, onSessionChange, sessionDone, watchBuzz, watchLive,
 } from "./live.js";
 
-// Chart mode's right column: the user's own watchlists (several, like TradingView) and a
-// details panel for the symbol on the chart. Lists are saved to the server.
+// Chart mode's watchlists (several, like TradingView) and a details panel for the symbol on the
+// chart. Lists are saved to the server. A view shows one list at a time: the right panel's
+// (whose list, columns and widths follow the account), or a copy in a Panels workspace panel
+// (docs/panels.md), which keeps its own in the workspace. The lists themselves, flags,
+// favorites and quotes are shared by every view.
 
 // Flagged is built in, like TC2000 and TradingView: Shift+F flags whatever is on the chart.
 const FLAGGED = "flagged";
@@ -22,7 +27,14 @@ const DEFAULT = {
   lists: [{ id: "main", name: "Watchlist", symbols: ["SPY", "QQQ"] }],
 };
 export const FLAG_SVG = `<svg class="flag" viewBox="0 0 10 12" width="9" height="11" aria-hidden="true"><path d="M1 0.5v11" stroke="currentColor" stroke-width="1.3"/><path d="M1.6 1h7.4l-2 2.6 2 2.6H1.6z" fill="currentColor"/></svg>`;
-let data = normalise(store.get("watchlists", null));
+const doc = savedDoc("watchlists", {
+  label: "watchlists", normalise,
+  // Another window's change leaves the list open here open.
+  keep: (mine, next) => { if (next.lists.some((list) => list.id === mine.active)) next.active = mine.active; },
+  busy: () => Boolean(document.querySelector(".sorting")), // a row is being dragged
+  changed: () => { renderWatchlists(); actions.flagsChanged?.(); },
+});
+const data = doc.value; // changed in place, by this window and by others' saves
 const quotes = new Map();
 const buzzes = new Map(); // ticker -> Volume Buzz
 const buzzOf = (q) => buzzes.get(ticker(q.symbol));
@@ -38,12 +50,6 @@ function normalise(value) {
   }
   return value;
 }
-
-const activeList = () => data.lists.find((list) => list.id === data.active);
-// The row last opened from the list keeps its highlight when the chart moves elsewhere (a typed
-// symbol, the screener); the chart's own symbol, if it's in the list, is outlined instead.
-let picked = null;
-let revealed = ""; // the row last scrolled into view, so a redraw only scrolls when it changes
 
 // Sections are "###Name" entries, TradingView's own watchlist format.
 const SECTION = "###";
@@ -82,21 +88,10 @@ FUNDAMENTAL_KEYS.forEach((key, i) => {
 const DEFAULT_COLUMNS = ["last", "chg", "chgPct", "earnings_days"];
 // Live columns (extended hours, Buzz) only for accounts with live prices.
 const offered = (key) => COLUMNS[key] && (!COLUMNS[key].live || Boolean(state.me && state.me.live));
-const columns = () => (data.columns || DEFAULT_COLUMNS).filter(offered);
-// Widths you've dragged win over the defaults; double-click a grip to forget one.
-const widthOf = (key) => Math.max(44, (data.widths && data.widths[key]) || (key === "symbol" ? 84 : parseInt(COLUMNS[key].width, 10)));
-// Columns keep their widths; the last one stretches to the remove button, so it has no grip of
-// its own. When they don't all fit, the list scrolls sideways (the flag and Symbol stay put).
-const setGrid = () => {
-  const keys = ["symbol", ...columns()];
-  const side = $("side-home").style;
-  side.setProperty("--wl-grid", `16px ${keys.map((key, i) => (i === keys.length - 1 ? `minmax(${widthOf(key)}px, 1fr)` : `${widthOf(key)}px`)).join(" ")} 16px`);
-  side.setProperty("--wl-sum", `${keys.reduce((sum, key) => sum + widthOf(key), 32)}px`);
-  side.setProperty("--wl-gaps", keys.length + 1);
-};
 
-// The list as shown: sections in order, each sorted by the list's sort column.
-function groups(list) {
+// The list as shown: sections in order, each sorted by the list's sort column. The view's `held`
+// order keeps rows where they are drawn while live prices move.
+function groups(list, held) {
   const out = [{ name: null, symbols: [] }];
   for (const entry of list.symbols) {
     if (isSection(entry)) out.push({ name: entry.slice(SECTION.length), symbols: [] });
@@ -104,28 +99,22 @@ function groups(list) {
   }
   const sort = list.sort;
   if (sort) {
-    const key = (symbol) => {
+    const value = (symbol) => {
       if (sort.key === "symbol") return ticker(symbol);
       const quote = quotes.get(symbol);
-      return quote ? COLUMNS[sort.key].value(quote) : null;
+      return quote ? COLUMNS[sort.key]?.value(quote) : null;
     };
-    for (const group of out) {
-      group.symbols = [...group.symbols].sort((a, b) => {
-        const x = key(a);
-        const y = key(b);
-        if (x == null || y == null) return x == null ? (y == null ? 0 : 1) : -1; // blanks last
-        const order = typeof x === "string" ? x.localeCompare(y) : x - y;
-        return sort.dir === "asc" ? order : -order;
-      });
-    }
+    const order = held.arrange(symbolsOf(list), { key: `${list.id}|${sort.key}|${sort.dir}`, dir: sort.dir, value });
+    const rank = new Map(order.map((symbol, i) => [symbol, i]));
+    for (const group of out) group.symbols.sort((a, b) => rank.get(a) - rank.get(b));
   }
   return out.filter((group) => group.name !== null || group.symbols.length);
 }
 
 // What ↑/↓ walk through: visible rows in on-screen order.
-function shownSymbols(list) {
+function shownSymbols(list, held) {
   const collapsed = new Set(list.collapsed || []);
-  return groups(list).flatMap((group) => (collapsed.has(group.name) ? [] : group.symbols));
+  return groups(list, held).flatMap((group) => (collapsed.has(group.name) ? [] : group.symbols));
 }
 const flaggedList = () => data.lists.find((list) => list.id === FLAGGED);
 
@@ -144,88 +133,57 @@ export function toggleFlag(symbol) {
   toast(flagged ? `Unflagged ${ticker(symbol)}` : `Flagged ${ticker(symbol)}`);
 }
 
-let saveTimer = 0;
-function save() {
-  data.savedAt = new Date().toISOString();
-  store.set("watchlists", data);
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    api("/api/settings/watchlists", { method: "PUT", body: JSON.stringify(data) })
-      .catch((error) => toast(`Couldn't save watchlists: ${error.message}`));
-  }, 400);
-}
+const save = () => doc.save();
 
 export async function syncWatchlists() {
-  try {
-    const { value } = await api("/api/settings/watchlists");
-    if (value && (value.savedAt || "") > (data.savedAt || "")) {
-      data = normalise(value);
-      store.set("watchlists", data);
-    } else if (!value) {
-      save();
-    }
-  } catch {}
+  await doc.pull();
   renderWatchlists();
   if (actions.flagsChanged) actions.flagsChanged();
 }
 
+const QUOTES_AT_ONCE = 200; // the most /api/quotes answers
 async function loadQuotes(symbols) {
   const missing = symbols.filter((symbol) => !quotes.has(symbol));
   if (!missing.length) return;
-  try {
-    const { quotes: found } = await api(`/api/quotes?symbols=${encodeURIComponent(missing.join(","))}`);
-    for (const symbol of missing) quotes.set(symbol, found[symbol] || null);
-  } catch {
-    return;
+  for (let i = 0; i < missing.length; i += QUOTES_AT_ONCE) {
+    const batch = missing.slice(i, i + QUOTES_AT_ONCE);
+    try {
+      const { quotes: found } = await api(`/api/quotes?symbols=${encodeURIComponent(batch.join(","))}`);
+      for (const symbol of batch) quotes.set(symbol, found[symbol] || null);
+    } catch {
+      return;
+    }
+    renderRows();
   }
-  renderRows();
 }
 
-// ---------- rendering ----------
+// ---------- the views ----------
 
-// Open the switcher (Shift+W, or the list button): pick a list, or start rename / delete / new / import.
-export async function openWatchlistPicker() {
-  const chosen = await pickWatchlist({
-    state: () => ({
-      lists: data.lists.map((list) => ({ id: list.id, name: list.name, count: symbolsOf(list).length, flagged: list.id === FLAGGED, fav: favorites().includes(list.id) })),
-      active: data.active,
-    }),
-    favorite: toggleFavorite,
-    reorder: (from, to) => {
-      data.lists.splice(to, 0, ...data.lists.splice(from, 1));
-      save();
-      renderWatchlists();
-    },
-    recent: data.recent || [],
-    rename: (id, name) => {
-      data.lists.find((list) => list.id === id).name = name;
-      save();
-      renderWatchlists();
-    },
-    duplicate: (id) => {
-      const at = data.lists.findIndex((list) => list.id === id);
-      const copy = { id: `l${Date.now().toString(36)}`, name: `${data.lists[at].name} copy`, symbols: [...data.lists[at].symbols] };
-      if (data.lists[at].collapsed) copy.collapsed = [...data.lists[at].collapsed];
-      data.lists.splice(at + 1, 0, copy);
-      save();
-      renderWatchlists();
-    },
-    remove: async (id) => {
-      const list = data.lists.find((item) => item.id === id);
-      if (data.lists.length === 1) return toast("Keep at least one list");
-      const sure = await confirmDialog({
-        title: `Delete “${list.name}”?`, message: `The list and its ${symbolsOf(list).length} symbols are removed.`, ok: "Delete list", danger: true,
-      });
-      if (!sure) return;
-      data.lists = data.lists.filter((item) => item.id !== id);
-      if (data.active === id) data.active = data.lists[0].id;
-      save();
-      renderWatchlists();
-    },
-  });
-  if (!chosen) return;
-  if (chosen.id) switchList(chosen.id);
-  if (chosen.action) menu(chosen.action);
+const views = new Set();
+let main = null; // the right panel's
+let current = null; // the view last used: Shift+W, the arrow keys and a row's menu act on it
+const available = (view) => !view.root.closest(".ws-stash, .ws-slot.collapsed");
+const viewOf = () => current && views.has(current) && available(current)
+  ? current : [...views].find(available) || main;
+
+export function renderWatchlists() {
+  for (const view of views) view.render();
+}
+const renderRows = () => { for (const view of views) view.renderRows(); };
+
+// Live prices (and Buzz, where it's shown) for every symbol any view shows.
+export function watchViews() {
+  const all = new Set();
+  const buzzing = new Set();
+  for (const view of views) {
+    if (!available(view)) continue;
+    const symbols = symbolsOf(view.list());
+    symbols.forEach((symbol) => all.add(symbol));
+    if (view.buzzing()) symbols.forEach((symbol) => buzzing.add(symbol));
+  }
+  watchLive("watchlist", [...all]);
+  // Buzz needs the symbols' minute bars (Ext Vol too, after the close): only when shown.
+  watchBuzz("watchlist", [...buzzing]);
 }
 
 // Favorite lists sit under the list button as chips: click opens one, hold and drag re-orders.
@@ -235,7 +193,7 @@ function toggleFavorite(id) {
   const now = favorites();
   data.favorites = now.includes(id) ? now.filter((each) => each !== id) : [...now, id];
   save();
-  renderFavorites();
+  for (const view of views) view.renderFavorites();
 }
 
 // A chip's label: a short first word ("0", "WL") as is, otherwise the initials of its words.
@@ -246,155 +204,58 @@ function chipLabel(name) {
   return words.slice(0, 2).map((word) => word[0]).join("").toUpperCase();
 }
 
-function renderFavorites() {
-  const box = $("wl-favs");
-  const ids = favorites();
-  box.hidden = !ids.length;
-  box.innerHTML = ids.map((id) => {
-    const list = data.lists.find((each) => each.id === id);
-    return `<button type="button" class="fav${id === data.active ? " on" : ""}" data-id="${escapeHtml(id)}" data-list="${escapeHtml(id)}" title="${escapeHtml(list.name)} · ${symbolsOf(list).length}">` +
-      `${id === FLAGGED ? FLAG_SVG : `<span>${escapeHtml(chipLabel(list.name))}</span>`}</button>`;
-  }).join("");
-}
-
-function bindFavorites() {
-  const box = $("wl-favs");
-  let press = null;
-  const chipsOf = () => [...box.querySelectorAll(".fav")];
-  // While a chip is held the others slide aside to open its landing slot.
-  const startDrag = () => {
-    const chips = chipsOf();
-    const from = chips.indexOf(press.chip);
-    Object.assign(press, {
-      drag: true, chips, from, at: from, scroll0: box.scrollLeft,
-      step: chips.length > 1 ? chips[1].offsetLeft - chips[0].offsetLeft : 38,
-    });
-    press.chip.classList.add("held");
-    box.classList.add("sorting");
-  };
-  const shift = (chips, from, at, step) => chips.forEach((chip, i) => {
-    if (i === from) return;
-    const slot = from < at && i > from && i <= at ? i - 1 : from > at && i >= at && i < from ? i + 1 : i;
-    chip.style.transform = slot === i ? "" : `translateX(${(slot - i) * step}px)`;
-  });
-  box.addEventListener("pointerdown", (event) => {
-    const chip = event.target.closest(".fav");
-    if (!chip || event.button !== 0) return;
-    press = { chip, id: chip.dataset.id, x: event.clientX, y: event.clientY, drag: false };
-    press.timer = setTimeout(() => { if (press) startDrag(); }, 280);
-    chip.setPointerCapture(event.pointerId);
-  });
-  box.addEventListener("pointermove", (event) => {
-    if (!press) return;
-    if (!press.drag) {
-      if (Math.hypot(event.clientX - press.x, event.clientY - press.y) < 6) return;
-      clearTimeout(press.timer);
-      startDrag();
-    }
-    const edge = box.getBoundingClientRect();
-    if (event.clientX < edge.left + 20) box.scrollLeft -= 10;
-    else if (event.clientX > edge.right - 20) box.scrollLeft += 10;
-    const { chips, from, step, chip } = press;
-    const dx = event.clientX - press.x + box.scrollLeft - press.scroll0;
-    chip.style.transform = `translateX(${dx}px) scale(1.1)`;
-    press.at = Math.max(0, Math.min(chips.length - 1, Math.round((chip.offsetLeft + dx - chips[0].offsetLeft) / step)));
-    shift(chips, from, press.at, step);
-  });
-  const end = (event) => {
-    if (!press) return;
-    const { chip, id, drag, from, at, step } = press;
-    clearTimeout(press.timer);
-    press = null;
-    if (!drag) return event.type === "pointerup" ? switchList(id) : undefined;
-    // A drag that ends isn't a click: swallow the click the release would send.
-    window.addEventListener("click", (click) => { click.stopPropagation(); click.preventDefault(); }, { capture: true, once: true });
-    const done = () => { box.classList.remove("sorting"); renderFavorites(); };
-    if (event.type !== "pointerup" || at === from) {
-      chip.classList.remove("held");
-      chip.style.transform = "";
-      shift(chipsOf(), -1, -1, step);
-      return setTimeout(done, 180);
-    }
-    const order = favorites().filter((each) => each !== id);
-    order.splice(at, 0, id);
-    data.favorites = order;
-    save();
-    chip.classList.replace("held", "settling");
-    chip.style.transform = `translateX(${(at - from) * step}px)`;
-    setTimeout(done, 180);
-  };
-  box.addEventListener("wheel", (event) => {
-    if (box.scrollWidth <= box.clientWidth || Math.abs(event.deltaY) < Math.abs(event.deltaX)) return;
-    box.scrollLeft += event.deltaY;
-    event.preventDefault();
-  }, { passive: false });
-  box.addEventListener("pointerup", end);
-  box.addEventListener("pointercancel", end);
-  box.addEventListener("contextmenu", (event) => {
-    const chip = event.target.closest(".fav");
-    if (!chip) return;
-    openMenu(event, [{ label: "Remove from favorites", run: () => toggleFavorite(chip.dataset.id) }]);
-  });
-}
-
-function switchList(id) {
-  if (id === data.active) return;
-  data.recent = [id, data.active, ...(data.recent || [])].filter((each, i, all) => all.indexOf(each) === i).slice(0, 8);
-  data.active = id;
-  picked = null;
+// Creating a source from the panel directory must not switch the original view.
+export async function newWatchlist() {
+  const name = await promptDialog({ title: "New watchlist", value: "New list", ok: "Create" });
+  if (!name?.trim()) return null;
+  const id = `l${Date.now().toString(36)}`;
+  data.lists.push({ id, name: name.trim(), symbols: [] });
   save();
-  renderWatchlists();
+  return id;
 }
 
-// The list button's dropdown: a few recent lists to jump between, and "Open list…" for all of them.
-function openWatchlistDropdown(event) {
-  const box = event.currentTarget.getBoundingClientRect();
-  const byId = new Map(data.lists.map((list) => [list.id, list]));
-  const ids = [...new Set([data.active, ...(data.recent || []), ...data.lists.map((list) => list.id)])].filter((id) => byId.has(id)).slice(0, 5);
-  const flags = data.active === FLAGGED;
-  openMenu({ clientX: box.left, clientY: box.bottom + 4, preventDefault() {} }, [
-    { heading: "Recently used" },
-    ...ids.map((id) => ({ label: `${byId.get(id).name} · ${symbolsOf(byId.get(id)).length}`, checked: id === data.active, run: () => switchList(id) })),
-    { label: "Open list…", hint: "⇧W", run: openWatchlistPicker },
-    { label: favorites().includes(data.active) ? "Remove from favorites" : "Add to favorites", run: () => toggleFavorite(data.active) },
-    "-",
-    { label: "New list…", run: () => menu("new") },
-    !flags && { label: "Rename list…", run: () => menu("rename") },
-    { label: "Import from TradingView…", run: () => menu("import") },
-    "-",
-    { label: flags ? "Clear all flags…" : "Delete list…", danger: true, run: () => menu("delete") },
-  ], event.currentTarget);
-}
+// Open the switcher (Shift+W, or the list button) of the view last used.
+export const openWatchlistPicker = () => viewOf().openPicker();
 
-export function renderWatchlists() {
-  const current = activeList();
-  $("wl-select").innerHTML = `<span>${escapeHtml(current.name)} · ${symbolsOf(current).length}</span><i aria-hidden="true">▾</i>`;
-  renderFavorites();
-  renderRows();
-  loadQuotes(symbolsOf(activeList()));
-}
+// Live prices update the rows' numbers in place: no re-sort, no lost scroll or hover. A symbol in
+// several views is updated once and repainted in each.
+onLiveQuotes((live) => {
+  const moves = new Map();
+  for (const view of views) {
+    for (const symbol of symbolsOf(view.list())) {
+      const update = live.get(ticker(symbol));
+      const quote = quotes.get(symbol);
+      if (!update || !quote) continue;
+      if (!moves.has(symbol)) {
+        const base = update.prev_close ?? (update.day === quote.date ? quote.last - quote.change : quote.last);
+        const direction = Math.sign(update.last - quote.last);
+        const extDirection = update.trade && quote.trade ? Math.sign(update.trade - quote.trade) : 0;
+        Object.assign(quote, {
+          last: update.last, change: update.last - base, change_pct: (update.last / base - 1) * 100,
+          volume: update.volume ?? quote.volume, date: update.day,
+          trade: update.trade, pre_volume: update.pre_volume,
+        });
+        moves.set(symbol, (key) => (key === "ext" ? extDirection : COLUMNS[key].price ? direction : 0));
+      }
+      view.refreshRow(symbol, moves.get(symbol));
+    }
+  }
+});
 
-function renderHeader(list) {
-  const keys = ["symbol", ...columns()];
-  const sort = list.sort || {};
-  const arrow = (key) => (sort.key === key ? `<i class="sort-arrow">${sort.dir === "asc" ? "▲" : "▼"}</i>` : "");
-  $("wl-cols").innerHTML =
-    `<span class="fl" title="Flag: click a row's flag to mark it">${FLAG_SVG}</span>` +
-    `<span data-sort="symbol" data-col="symbol">Symbol${arrow("symbol")}${keys.length > 1 ? gripHtml(false) : ""}</span>` +
-    columns().map((key) => `<span data-sort="${key}" data-col="${key}" draggable="true"${COLUMNS[key].title ? ` title="${escapeHtml(COLUMNS[key].title)}"` : ""}>${key === "buzz" ? buzzLabel({ session: buzzSession() }) : COLUMNS[key].label}${arrow(key)}${key === keys[keys.length - 1] ? "" : gripHtml(false)}</span>`).join("") +
-    `<span></span>`;
-  setGrid();
-}
+onLiveBuzz((live) => {
+  for (const [symbol, buzz] of live) buzzes.set(symbol, buzz);
+  for (const view of views) {
+    if (!view.buzzing()) continue;
+    for (const symbol of symbolsOf(view.list())) {
+      if (live.has(ticker(symbol))) view.refreshRow(symbol, () => 0, ["buzz", "extVol"]);
+    }
+  }
+});
 
-// Click a header: descending first for numbers (A–Z for symbols), then flipped, then off.
-function cycleSort(key) {
-  const list = activeList();
-  const first = key === "symbol" || COLUMNS[key]?.left ? "asc" : "desc";
-  const sort = list.sort;
-  if (!sort || sort.key !== key) list.sort = { key, dir: first };
-  else if (sort.dir === first) list.sort = { key, dir: first === "asc" ? "desc" : "asc" };
-  else delete list.sort;
-  save();
+// The session changed: the Buzz header follows it, and Ext columns fill or empty.
+onSessionChange(() => renderRows());
+
+export function markActiveSymbol() {
   renderRows();
 }
 
@@ -403,103 +264,6 @@ function cycleSort(key) {
 const FLAG_CELL_SVG = `<svg class="flag" viewBox="0 0 10 12" width="9" height="11" aria-hidden="true"><path d="M1 0.5v11" stroke="currentColor" stroke-width="1.3"/><path class="flag-body" d="M1.6 1.1h6.9l-1.9 2.5 1.9 2.5H1.6z" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>`;
 export const flagCell = (symbol) =>
   `<button class="flag-cell${isFlagged(symbol) ? " on" : ""}" data-flag="${escapeHtml(symbol)}" title="${isFlagged(symbol) ? "Unflag" : "Flag"} ${escapeHtml(ticker(symbol))}">${FLAG_CELL_SVG}</button>`;
-
-function rowHtml(symbol, current, mine) {
-  const quote = quotes.get(symbol);
-  const cls = quote ? (quote.change >= 0 ? "up" : "down") : "";
-  const scanned = latestDeck && latestDeck.has(ticker(symbol));
-  const mark = ticker(symbol) === mine ? " active" : ticker(symbol) === current ? " found" : "";
-  return `<div class="hw-row${mark}" data-symbol="${escapeHtml(symbol)}" draggable="true">` +
-    flagCell(symbol) +
-    `<span class="sym">${escapeHtml(ticker(symbol))}${scanned ? `<i class="in-scan" title="In the latest scan"></i>` : ""}</span>` +
-    columns().map((key) => {
-      const col = COLUMNS[key];
-      return `<span class="num ${col.signed ? cls : ""}${col.left ? " l" : ""}"${col.left && quote?.industry ? ` title="${escapeHtml(quote.industry)}"` : ""}>${quote ? col.text(quote) : key === "last" ? "—" : ""}</span>`;
-    }).join("") +
-    `<button class="hw-x" data-remove="${escapeHtml(symbol)}" title="Remove from list">×</button></div>`;
-}
-
-function renderRows() {
-  if (columns().some((key) => FUNDAMENTAL_KEYS.includes(key))) {
-    ensureSummaries(symbolsOf(activeList()), null, renderRows);
-  }
-  const list = activeList();
-  watchLive("watchlist", symbolsOf(list));
-  // Buzz needs the symbols' minute bars (Ext Vol too, after the close): only when shown.
-  const buzz = columns().includes("buzz") || columns().includes("extVol");
-  watchBuzz("watchlist", buzz ? symbolsOf(list) : []);
-  const current = ticker(state.home.symbol);
-  const listed = new Set(symbolsOf(list).map(ticker));
-  if (!picked || !listed.has(picked)) picked = listed.has(current) ? current : null;
-  const collapsed = new Set(list.collapsed || []);
-  renderHeader(list);
-  $("wl-rows").innerHTML = list.symbols.length ? groups(list).map((group) =>
-    (group.name === null ? "" :
-      `<div class="hw-sec${collapsed.has(group.name) ? " collapsed" : ""}" data-section="${escapeHtml(group.name)}" draggable="true" title="${collapsed.has(group.name) ? "Click to expand" : "Click to collapse"}">` +
-      `<i class="caret"><svg viewBox="0 0 12 12"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg></i><span>${escapeHtml(group.name)}</span><em>${group.symbols.length}${collapsed.has(group.name) && group.symbols.length ? " hidden" : ""}</em>` +
-      `<button class="hw-x" data-remove-section="${escapeHtml(group.name)}" title="Remove section (keeps its symbols)">×</button></div>`) +
-    (collapsed.has(group.name) ? "" : group.symbols.map((symbol) => rowHtml(symbol, current, picked)).join(""))).join("")
-    : "";
-  // Scroll to the outlined or active row only when it changes: a redraw for a flag or a price
-  // keeps the list where you left it.
-  const shown = $("wl-rows").querySelector(".found") || $("wl-rows").querySelector(".active");
-  const reveal = shown ? `${list.id}|${shown.dataset.symbol}` : "";
-  if (shown && reveal !== revealed) {
-    const across = $("wl-rows").scrollLeft;
-    shown.scrollIntoView({ block: "nearest" });
-    $("wl-rows").scrollLeft = across;
-  }
-  revealed = reveal;
-}
-
-// Live prices update the rows' numbers in place: no re-sort, no lost scroll or hover.
-onLiveQuotes((live) => {
-  for (const symbol of symbolsOf(activeList())) {
-    const update = live.get(ticker(symbol));
-    const quote = quotes.get(symbol);
-    if (!update || !quote) continue;
-    const base = update.prev_close ?? (update.day === quote.date ? quote.last - quote.change : quote.last);
-    const direction = Math.sign(update.last - quote.last);
-    const extDirection = update.trade && quote.trade ? Math.sign(update.trade - quote.trade) : 0;
-    Object.assign(quote, {
-      last: update.last, change: update.last - base, change_pct: (update.last / base - 1) * 100,
-      volume: update.volume ?? quote.volume, date: update.day,
-      trade: update.trade, pre_volume: update.pre_volume,
-    });
-    refreshRow(symbol, (key) => (key === "ext" ? extDirection : COLUMNS[key].price ? direction : 0));
-  }
-});
-
-onLiveBuzz((live) => {
-  for (const [symbol, buzz] of live) buzzes.set(symbol, buzz);
-  if (!columns().some((key) => key === "buzz" || key === "extVol")) return;
-  for (const symbol of symbolsOf(activeList())) {
-    if (live.has(ticker(symbol))) refreshRow(symbol, () => 0, ["buzz", "extVol"]);
-  }
-});
-
-// The session changed: the Buzz header follows it, and Ext columns fill or empty.
-onSessionChange(() => renderRows());
-
-function refreshRow(symbol, directionOf, only = null) {
-  const quote = quotes.get(symbol);
-  const row = quote && $("wl-rows").querySelector(`.hw-row[data-symbol="${CSS.escape(symbol)}"]`);
-  if (!row) return;
-  const cells = row.querySelectorAll(".num");
-  columns().forEach((key, i) => {
-    const col = COLUMNS[key];
-    if (col.left || !cells[i] || (only && !only.includes(key))) return;
-    flashCell(cells[i], col.text(quote), directionOf(key));
-    if (col.signed) {
-      cells[i].classList.toggle("up", quote.change >= 0);
-      cells[i].classList.toggle("down", quote.change < 0);
-    }
-  });
-}
-
-export function markActiveSymbol() {
-  renderRows();
-}
 
 // ---------- editing ----------
 
@@ -514,7 +278,7 @@ async function qualify(text) {
 }
 
 export async function addToWatchlist(symbol, listId = null) {
-  const list = (listId && data.lists.find((item) => item.id === listId)) || activeList();
+  const list = (listId && data.lists.find((item) => item.id === listId)) || viewOf().list();
   const qualified = symbol.includes(":") ? symbol : await qualify(symbol);
   if (!qualified) return toast(`No data for ${symbol.toUpperCase()}`);
   if (symbolsOf(list).some((item) => ticker(item) === ticker(qualified))) return toast(`${ticker(qualified)} is already in ${list.name}`);
@@ -527,7 +291,7 @@ export async function addToWatchlist(symbol, listId = null) {
 // Several at once, "AAPL, NVDA TSLA" or a TradingView export: sections are kept, symbols are
 // looked up, and one toast sums it up.
 export async function addSymbols(text, listId = null) {
-  const list = (listId && data.lists.find((item) => item.id === listId)) || activeList();
+  const list = (listId && data.lists.find((item) => item.id === listId)) || viewOf().list();
   const added = [];
   const skipped = [];
   for (const token of parseTradingView(text)) {
@@ -544,36 +308,14 @@ export async function addSymbols(text, listId = null) {
   toast(said + (skipped.length ? `${said ? " · " : ""}skipped ${skipped.join(", ")}` : ""), skipped.length ? 4000 : undefined);
 }
 
-async function askSymbols() {
-  const text = await askSymbolsPanel({ listName: activeList().name });
-  if (text) addSymbols(text);
-}
-
-// Removing a section keeps its symbols: they join the section above.
-function removeSection(name) {
-  const list = activeList();
-  list.symbols = list.symbols.filter((entry) => entry !== SECTION + name);
-  list.collapsed = (list.collapsed || []).filter((item) => item !== name);
-  save();
-  renderWatchlists();
-}
-
-function toggleSection(name) {
-  const list = activeList();
-  const collapsed = new Set(list.collapsed || []);
-  collapsed.has(name) ? collapsed.delete(name) : collapsed.add(name);
-  list.collapsed = [...collapsed];
-  save();
-  renderRows();
-}
-
 // Your own lists, for "Add to watchlist": [{ id, name, has }] (Flagged has its own command).
 export const watchlistChoices = (symbol) => data.lists.filter((list) => list.id !== FLAGGED).map((list) => ({
   id: list.id, name: list.name, has: symbolsOf(list).some((item) => ticker(item) === ticker(symbol)),
 }));
-export const inActiveList = (symbol) => data.active !== FLAGGED && symbolsOf(activeList()).some((item) => ticker(item) === ticker(symbol));
-export const activeListName = () => activeList().name;
-export const activeListId = () => data.active;
+// The list of the view last used (a row's right-click makes its view the one).
+export const inActiveList = (symbol) => viewOf().list().id !== FLAGGED && symbolsOf(viewOf().list()).some((item) => ticker(item) === ticker(symbol));
+export const activeListName = () => viewOf().list().name;
+export const activeListId = () => viewOf().list().id;
 
 // Cmd+Alt+W: tick the lists the symbol belongs in.
 export async function openAddToWatchlist(symbol) {
@@ -597,9 +339,9 @@ export async function openAddToWatchlist(symbol) {
 
 // A section header placed just before `entry`.
 export async function addSectionBefore(entry) {
+  const list = viewOf().list();
   const name = await promptDialog({ title: "Add a section here", placeholder: "Section name", ok: "Add" });
   if (!name || !name.trim()) return;
-  const list = activeList();
   const at = list.symbols.indexOf(entry);
   if (at < 0) return;
   list.symbols.splice(at, 0, SECTION + name.trim().replace(/,/g, " "));
@@ -607,9 +349,8 @@ export async function addSectionBefore(entry) {
   renderWatchlists();
 }
 
-// Move a symbol from the active list to another.
-export function moveSymbol(entry, listId, keep = false) {
-  const from = activeList();
+// Move a symbol from a list (the view last used's) to another.
+export function moveSymbol(entry, listId, keep = false, from = viewOf().list()) {
   const to = data.lists.find((item) => item.id === listId);
   if (!to) return;
   const has = symbolsOf(to).some((item) => ticker(item) === ticker(entry));
@@ -622,32 +363,18 @@ export function moveSymbol(entry, listId, keep = false) {
   toast(has ? `${ticker(entry)} was already in ${to.name}; removed from ${from.name}` : `Moved ${ticker(entry)} to ${to.name}`);
 }
 
-export function removeSymbol(symbol) {
-  const list = activeList();
+export function removeSymbol(symbol, list = viewOf().list()) {
   list.symbols = list.symbols.filter((item) => item !== symbol);
   save();
   renderWatchlists();
 }
 
-// Arrow keys and Space walk the active list, like TradingView's watchlist.
-export function stepWatchlist(delta) {
-  const symbols = shownSymbols(activeList());
-  if (!symbols.length) return;
-  // From the chart's symbol, or the highlighted row when the chart is on one not in the list.
-  let at = symbols.findIndex((symbol) => ticker(symbol) === ticker(state.home.symbol));
-  if (at < 0) at = symbols.findIndex((symbol) => ticker(symbol) === picked);
-  const next = at < 0 ? 0 : at + delta;
-  if (next < 0 || next >= symbols.length) return toast(next < 0 ? "Top of the list" : "End of the list");
-  picked = ticker(symbols[next]);
-  actions.openSymbol(symbols[next]);
+// Arrow keys and Space walk the list of the view last used, like TradingView's watchlist.
+export function stepWatchlist(delta, root = null) {
+  const view = root ? [...views].find((each) => each.root === root) : viewOf();
+  if (view && available(view)) view.step(delta);
 }
-
-export function watchlistNeighbors(offsets) {
-  const symbols = shownSymbols(activeList());
-  const at = symbols.findIndex((symbol) => ticker(symbol) === ticker(state.home.symbol));
-  if (at < 0) return [];
-  return offsets.map((offset) => symbols[at + offset]).filter(Boolean);
-}
+export const watchlistNeighbors = (offsets) => viewOf().neighbors(offsets);
 
 // TradingView exports a watchlist as text: "###SECTION NAME,NASDAQ:AAPL,NYSE:BRK.B,…".
 // Section names can hold spaces, so split on commas and lines first.
@@ -658,57 +385,6 @@ function parseTradingView(text) {
     return token.split(/\s+/).map((word) => word.toUpperCase())
       .filter((word) => /^[A-Z0-9_]+:[A-Z0-9._\-!]+$|^[A-Z0-9.\-]+$/.test(word));
   });
-}
-
-async function menu(action) {
-  const list = activeList();
-  if (action.startsWith("col:")) {
-    const key = action.slice(4);
-    const shown = columns();
-    data.columns = shown.includes(key) ? shown.filter((item) => item !== key) : [...shown, key];
-    if (list.sort && !data.columns.includes(list.sort.key) && list.sort.key !== "symbol") delete list.sort;
-  } else if (action === "section") {
-    const name = await promptDialog({ title: "Add a section", placeholder: "Section name", ok: "Add" });
-    if (!name || !name.trim()) return;
-    list.symbols.push(SECTION + name.trim().replace(/,/g, " "));
-  } else if (action === "new") {
-    const name = await promptDialog({ title: "New watchlist", value: "New list", ok: "Create" });
-    if (!name || !name.trim()) return;
-    const id = `l${Date.now().toString(36)}`;
-    data.lists.push({ id, name: name.trim(), symbols: [] });
-    data.active = id;
-  } else if (list.id === FLAGGED && action === "rename") {
-    return toast("Flagged is built in");
-  } else if (list.id === FLAGGED && action === "delete") {
-    if (!list.symbols.length || !(await confirmDialog({ title: `Clear all ${list.symbols.length} flags?`, ok: "Clear flags", danger: true }))) return;
-    list.symbols = [];
-    actions.flagsChanged();
-  } else if (action === "rename") {
-    const name = await promptDialog({ title: "Rename watchlist", value: list.name, ok: "Rename" });
-    if (!name || !name.trim()) return;
-    list.name = name.trim();
-  } else if (action === "delete") {
-    if (data.lists.length === 1) return toast("Keep at least one list");
-    const sure = await confirmDialog({
-      title: `Delete “${list.name}”?`, message: `The list and its ${symbolsOf(list).length} symbols are removed.`, ok: "Delete list", danger: true,
-    });
-    if (!sure) return;
-    data.lists = data.lists.filter((item) => item.id !== list.id);
-    data.active = data.lists[0].id;
-  } else if (action === "import") {
-    const text = await promptDialog({
-      title: "Import from TradingView", message: "Paste a watchlist export (the .txt contents), or tickers separated by commas.",
-      multiline: true, ok: "Import", hint: "Ctrl+Enter imports",
-    });
-    if (!text) return;
-    const symbols = parseTradingView(text).map((token) => (token.startsWith("NYSEARCA:") ? token.replace("NYSEARCA:", "AMEX:") : token));
-    const added = symbols.filter((entry) => !list.symbols.includes(entry));
-    list.symbols.push(...added);
-    const count = added.filter((entry) => !isSection(entry)).length;
-    toast(`Imported ${count} symbol${count === 1 ? "" : "s"} into ${list.name}`);
-  }
-  save();
-  renderWatchlists();
 }
 
 // ---------- details ----------
@@ -812,6 +488,9 @@ function paintDetails() {
   const fundamentals = (state.mode === "chart" ? box.id === "details" : state.mode === "review" && box.id === "rv-details") &&
     detailsFundamentals && ticker(detailsFundamentals.symbol) === ticker(symbol)
     ? fundamentalsTable(detailsFundamentals.data, detailsFundamentals.error) : "";
+  const simulated = document.body.classList.contains("ws-active") && liveStatus()?.simulated;
+  const source = !last.live ? "Close" : simulated ? '<span class="sb-warn">Simulated</span>' :
+    liveNow() ? '<i class="dt-live"></i>Live' : "Last";
   box.innerHTML =
     `<div class="dt-name">${escapeHtml(data.company || ticker(symbol))}</div>` +
     `<div class="dt-sub">${escapeHtml(symbol)}</div>` +
@@ -821,7 +500,7 @@ function paintDetails() {
     ].filter(Boolean).join(" · ")}</div>` : "") +
     `<div class="dt-price"><b>${fmtPrice(last.close)}</b><span class="dt-chg ${change >= 0 ? "up" : "down"}">${change >= 0 ? "+" : ""}${fmtPrice(change)} (${fmtPct((change / prev) * 100)})</span></div>` +
     // With the feed down, today's price is only the last one heard: no longer "Live".
-    `<div class="dt-asof">${last.live ? (liveNow() ? '<i class="dt-live"></i>Live' : "Last") : "Close"} · ${last.time}</div>` +
+    `<div class="dt-asof">${source} · ${last.time}</div>` +
     (scan ? `<button class="dt-scan" data-run="${escapeHtml(scan.run)}" data-symbol="${escapeHtml(scan.symbol)}">` +
       `<i class="dot ${scan.verdict || ""}"></i><span class="dt-scan-text"><b>In the ${escapeHtml(scan.date)} scan</b>` +
       `${scan.verdict ? `<em>You said ${escapeHtml(scan.verdict)}</em>` : ""}</span><span class="dt-go">Review →</span></button>` : "") +
@@ -860,50 +539,18 @@ export async function loadLatestScan() {
   } catch {}
 }
 
-function listItems() {
-  const list = activeList();
-  return [
-    { heading: list.name },
-    list.id !== FLAGGED && { label: "Add symbols…", run: askSymbols },
-    { label: "Add section…", run: () => menu("section") },
-    { label: favorites().includes(list.id) ? "Remove from favorites" : "Add to favorites", run: () => toggleFavorite(list.id) },
-  ];
-}
+// ---------- a view ----------
 
-// Right-click a column header: sort, hide, reset its width, tick columns, reset them all.
-function headerMenu(event, key) {
-  const list = activeList();
-  const asc = key === "symbol" || COLUMNS[key]?.left;
-  const sorts = !key ? [] : [[asc ? "A–Z" : "Low–high", "asc"], [asc ? "Z–A" : "High–low", "desc"]].map(([label, dir]) => ({
-    label: `Sort ${label}`, checked: list.sort?.key === key && list.sort.dir === dir,
-    run: () => { list.sort = { key, dir }; save(); renderRows(); },
-  }));
-  if (key && list.sort?.key === key) sorts.push({ label: "Clear sort", run: () => { delete list.sort; save(); renderRows(); } });
-  openMenu(event, columnItems({
-    label: !key ? "Columns" : key === "symbol" ? "Symbol" : COLUMNS[key].label, sorts,
-    hide: key && key !== "symbol" && (() => menu(`col:${key}`)),
-    resetWidth: key && data.widths?.[key] && (() => { delete data.widths[key]; save(); renderWatchlists(); }),
-    columns: Object.entries(COLUMNS).filter(([each]) => offered(each)).map(([each, col]) => ({
-      label: col.label, checked: columns().includes(each), run: () => menu(`col:${each}`),
-    })),
-    reset: () => { delete data.columns; delete data.widths; save(); renderWatchlists(); },
-  }));
-}
+const VIEW_HTML =
+  `<div class="hw-head"><button type="button" class="pick wv-select" title="Switch watchlist"></button><button class="wv-plus" title="Add symbols">+</button></div>` +
+  `<div class="wv-favs" hidden></div><div class="wv-tray" hidden></div>` +
+  `<div class="wv-head"><div class="hw-row hw-cols wv-cols"></div></div><div class="wv-rows"></div>`;
 
-// ---------- drag and drop ----------
-// Drag a row to reorder it or move it into another section: drop on a row (above or below its
-// middle), on a section header (its top third: just above the section, so out of it; the rest:
-// the top of that section) or on the empty space (the end). Drop
-// it on one of the list chips that appear over the header and it moves to that list. Drag a
-// section header to move the whole section (its symbols with it).
-
-let dragged = null; // the list entry being dragged
-let draggedSection = null; // or the section's name
-
-const sectionOf = (list, entry) => {
-  for (let i = list.symbols.indexOf(entry); i >= 0; i--) if (isSection(list.symbols[i])) return list.symbols[i];
-  return null;
-};
+// Drag and drop, within a view: drag a row to reorder it or move it into another section: drop on
+// a row (above or below its middle), on a section header (its top third: just above the
+// section, so out of it; the rest: the top of that section) or on the empty space (the end).
+// Drop it on one of the list chips that appear over the header and it moves to that list. Drag
+// a section header to move the whole section (its symbols with it).
 
 // A section's header and the symbols under it: [start, end) in list.symbols.
 function blockOf(symbols, name) {
@@ -915,208 +562,626 @@ function blockOf(symbols, name) {
 
 const DROP_MARKS = ["drop-into", "drop-over", "lifted"];
 // Take the drop indicators off (and, at the end of a drag, the dimming of what was dragged).
-function clearDrop(root = $("side-home"), marks = DROP_MARKS) {
+function clearDrop(root, marks = DROP_MARKS) {
   for (const el of root.querySelectorAll(marks.map((name) => `.${name}`).join(", "))) el.classList.remove(...marks);
 }
-
-// While a row or section is held the rows below slide aside to open its landing slot. Rows are
-// measured by layout (offsetTop), not by where a slide has put them, so the target can't flicker.
-let lift = null; // { els: the list's rows and headers, start, end: the held block, before: where it lands }
 const topOf = (el) => el.offsetTop;
-const contentY = (event) => {
-  const rows = $("wl-rows");
-  return event.clientY - rows.getBoundingClientRect().top + rows.scrollTop + rows.offsetTop;
-};
 const blockEnd = (els, start) => {
   let end = start + 1;
   if (els[start].classList.contains("hw-sec")) while (end < els.length && !els[end].classList.contains("hw-sec")) end++;
   return end;
 };
 
-function slide(before) {
-  const { els, start, end } = lift;
-  const t = before ? els.indexOf(before) : els.length;
-  lift.before = before;
-  const room = (end < els.length ? topOf(els[end]) : topOf(els[end - 1]) + els[end - 1].offsetHeight) - topOf(els[start]);
-  els.forEach((el, i) => {
-    const shift = t > end && i >= end && i < t ? -room : t < start && i >= t && i < start ? room : 0;
-    el.style.transform = shift ? `translateY(${shift}px)` : "";
-  });
-}
+// One list on screen in `root`. `prefs()` holds which list (`active`), its `columns` and
+// `widths`; `keep()` saves them. Everything else is shared.
+function createView(root, { prefs, keep }) {
+  const part = (name) => root.querySelector(`.wv-${name}`);
+  const [select, plus, favs, tray, head, cols, rows] = ["select", "plus", "favs", "tray", "head", "cols", "rows"].map(part);
+  // The row last opened from the list keeps its highlight when the chart moves elsewhere (a
+  // typed symbol, the screener); the chart's own symbol, if it's in the list, is outlined instead.
+  let picked = null;
+  const held = new HeldOrder();
+  let charted = null; // the chart's symbol at the last redraw
+  let revealed = ""; // the row last scrolled into view, so a redraw only scrolls when it changes
+  const view = { root };
 
-// Where a drop at this pointer goes: { index, before: the element it lands in front of (null: the
-// end), mark(): extra highlight } or null.
-function dropTarget(event) {
-  const list = activeList();
-  if (draggedSection != null) return sectionTarget(event, list);
-  const { els } = lift;
-  const y = contentY(event);
-  const without = list.symbols.filter((entry) => entry !== dragged);
-  const hit = els.find((el) => y < topOf(el) + el.offsetHeight);
-  if (!hit) return { index: without.length, before: null, mark() {} };
-  if (hit.dataset.symbol != null) {
-    if (hit.dataset.symbol === dragged) return null;
-    const after = y > topOf(hit) + hit.offsetHeight / 2;
-    return { index: without.indexOf(hit.dataset.symbol) + (after ? 1 : 0), before: after ? hit.nextElementSibling : hit, mark() {} };
+  const list = () => data.lists.find((item) => item.id === prefs().active) || data.lists[0];
+  // The chart this view follows: its panel's link colour's, else the active one.
+  const chartSymbol = () => actions.chartSymbolFor?.(root) ?? state.home.symbol;
+  const columns = () => (prefs().columns || DEFAULT_COLUMNS).filter(offered);
+  // Widths you've dragged win over the defaults; double-click a grip to forget one.
+  const widthOf = (key) => Math.max(44, (prefs().widths && prefs().widths[key]) || (key === "symbol" ? 84 : parseInt(COLUMNS[key].width, 10)));
+  // Columns keep their widths; the last one stretches to the remove button, so it has no grip of
+  // its own. When they don't all fit, the list scrolls sideways (the flag and Symbol stay put).
+  const setGrid = () => {
+    const keys = ["symbol", ...columns()];
+    root.style.setProperty("--wl-grid", `16px ${keys.map((key, i) => (i === keys.length - 1 ? `minmax(${widthOf(key)}px, 1fr)` : `${widthOf(key)}px`)).join(" ")} 16px`);
+    root.style.setProperty("--wl-sum", `${keys.reduce((sum, key) => sum + widthOf(key), 32)}px`);
+    root.style.setProperty("--wl-gaps", keys.length + 1);
+  };
+
+  // ---------- rendering ----------
+
+  async function openPicker() {
+    const chosen = await pickWatchlist({
+      state: () => ({
+        lists: data.lists.map((each) => ({ id: each.id, name: each.name, count: symbolsOf(each).length, flagged: each.id === FLAGGED, fav: favorites().includes(each.id) })),
+        active: list().id,
+      }),
+      favorite: toggleFavorite,
+      reorder: (from, to) => {
+        data.lists.splice(to, 0, ...data.lists.splice(from, 1));
+        save();
+        renderWatchlists();
+      },
+      recent: data.recent || [],
+      rename: (id, name) => {
+        data.lists.find((each) => each.id === id).name = name;
+        save();
+        renderWatchlists();
+      },
+      duplicate: (id) => {
+        const at = data.lists.findIndex((each) => each.id === id);
+        const copy = { id: `l${Date.now().toString(36)}`, name: `${data.lists[at].name} copy`, symbols: [...data.lists[at].symbols] };
+        if (data.lists[at].collapsed) copy.collapsed = [...data.lists[at].collapsed];
+        data.lists.splice(at + 1, 0, copy);
+        save();
+        renderWatchlists();
+      },
+      remove: async (id) => {
+        const gone = data.lists.find((each) => each.id === id);
+        if (data.lists.length === 1) return toast("Keep at least one list");
+        const sure = await confirmDialog({
+          title: `Delete “${gone.name}”?`, message: `The list and its ${symbolsOf(gone).length} symbols are removed.`, ok: "Delete list", danger: true,
+        });
+        if (!sure) return;
+        data.lists = data.lists.filter((each) => each.id !== id);
+        if (data.active === id) data.active = data.lists[0].id; // other views fall back to the first
+        save();
+        renderWatchlists();
+      },
+    });
+    if (!chosen) return;
+    if (chosen.id) switchList(chosen.id);
+    if (chosen.action) menu(chosen.action);
   }
-  // A header's top third is just above the section (out of it), the rest the top of it.
-  const above = y < topOf(hit) + hit.offsetHeight / 3;
-  const at = without.indexOf(SECTION + hit.dataset.section);
-  return {
-    index: above ? at : at + 1, before: above ? hit : hit.nextElementSibling,
-    mark: () => !above && hit.classList.add("drop-into"),
-  };
-}
 
-// A section goes before or after another (by where the pointer is in its block), or to the end.
-function sectionTarget(event, list) {
-  const [start, end] = blockOf(list.symbols, draggedSection);
-  const without = [...list.symbols.slice(0, start), ...list.symbols.slice(end)];
-  const { els } = lift;
-  const y = contentY(event);
-  const hit = els.find((el) => y < topOf(el) + el.offsetHeight);
-  const none = { index: without.length, before: null, mark() {} };
-  if (!hit) return none;
-  let at = els.indexOf(hit);
-  while (at >= 0 && !els[at].classList.contains("hw-sec")) at--;
-  const first = els.findIndex((el) => el.classList.contains("hw-sec"));
-  if (at < 0) return { index: blockOf(without, els[first].dataset.section)[0], before: els[first], mark() {} }; // symbols above the first section
-  const head = els[at];
-  if (head.dataset.section === draggedSection) return null;
-  const last = blockEnd(els, at);
-  const after = y > (topOf(head) + topOf(els[last - 1]) + els[last - 1].offsetHeight) / 2;
-  const [from, to] = blockOf(without, head.dataset.section);
-  return { index: after ? to : from, before: after ? els[last] || null : head, mark() {} };
-}
+  function renderFavorites() {
+    const ids = favorites();
+    favs.hidden = !ids.length;
+    favs.innerHTML = ids.map((id) => {
+      const each = data.lists.find((item) => item.id === id);
+      return `<button type="button" class="fav${id === list().id ? " on" : ""}" data-id="${escapeHtml(id)}" data-list="${escapeHtml(id)}" title="${escapeHtml(each.name)} · ${symbolsOf(each).length}">` +
+        `${id === FLAGGED ? FLAG_SVG : `<span>${escapeHtml(chipLabel(each.name))}</span>`}</button>`;
+    }).join("");
+  }
 
-function bindDrag() {
-  const rows = $("wl-rows");
-  const tray = $("wl-tray");
-  const favs = $("wl-favs");
-  const endDrag = () => {
-    dragged = null;
-    draggedSection = null;
-    tray.hidden = true;
-    if (lift) {
-      for (const el of lift.els) el.style.transform = "";
-      lift = null;
-    }
-    rows.classList.remove("sorting");
-    clearDrop($("side-home"), [...DROP_MARKS, "dragging"]);
-  };
-  rows.addEventListener("dragstart", (event) => {
-    const row = event.target.closest(".hw-row[data-symbol]");
-    const head = !row && event.target.closest(".hw-sec");
-    if (!row && !head) return;
-    if (row) dragged = row.dataset.symbol;
-    else draggedSection = head.dataset.section;
-    event.dataTransfer.effectAllowed = "copyMove";
-    event.dataTransfer.setData("text/plain", row ? ticker(dragged) : head.dataset.section);
-    const els = [...rows.children];
-    const start = els.indexOf(row || head);
-    lift = { els, start, end: blockEnd(els, start), before: undefined };
-    // Hide the held rows once the browser has taken its drag picture of them.
-    setTimeout(() => {
-      if (!lift) return;
-      rows.classList.add("sorting");
-      lift.els.slice(lift.start, lift.end).forEach((el) => el.classList.add("lifted"));
-    }, 0);
-    // A symbol can also be dropped on another watchlist: a favorite's circle, or the tray.
-    const others = data.lists.filter((list) => list.id !== data.active && list.id !== FLAGGED);
-    const loose = others.filter((list) => !favorites().includes(list.id));
-    tray.hidden = !row || !loose.length;
-    tray.style.top = favs.hidden ? "" : `${favs.offsetTop + favs.offsetHeight + 6}px`;
-    tray.innerHTML = `<span>Move to</span>` + loose.map((list) =>
-      `<button data-list="${escapeHtml(list.id)}">${escapeHtml(list.name)}</button>`).join("");
-  });
-  // Rows sliding under a still pointer make the browser enter a new element: accept it too, or a
-  // release right then would be refused.
-  rows.addEventListener("dragenter", (event) => { if (lift) event.preventDefault(); });
-  rows.addEventListener("dragover", (event) => {
-    if (!lift || (dragged == null && draggedSection == null)) return;
-    const target = dropTarget(event);
-    clearDrop(rows, ["drop-into"]);
-    if (!target) return slide(lift.start < lift.els.length ? lift.els[lift.start] : null);
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "move";
-    if (target.before !== lift.before) slide(target.before);
-    target.mark();
-  });
-  rows.addEventListener("drop", (event) => {
-    if (!lift || (dragged == null && draggedSection == null)) return;
-    const target = dropTarget(event);
-    const entry = dragged;
-    const section = draggedSection;
-    const held = lift.els[lift.start];
-    endDrag();
-    if (!target) return;
-    event.preventDefault();
-    const list = activeList();
-    if (section != null) {
-      const [start, end] = blockOf(list.symbols, section);
-      const block = list.symbols.slice(start, end);
-      const without = [...list.symbols.slice(0, start), ...list.symbols.slice(end)];
-      without.splice(target.index, 0, ...block);
-      list.symbols = without;
+  function bindFavorites() {
+    let press = null;
+    const chipsOf = () => [...favs.querySelectorAll(".fav")];
+    // While a chip is held the others slide aside to open its landing slot.
+    const startDrag = () => {
+      const chips = chipsOf();
+      const from = chips.indexOf(press.chip);
+      Object.assign(press, {
+        drag: true, chips, from, at: from, scroll0: favs.scrollLeft,
+        step: chips.length > 1 ? chips[1].offsetLeft - chips[0].offsetLeft : 38,
+      });
+      press.chip.classList.add("held");
+      favs.classList.add("sorting");
+    };
+    const shift = (chips, from, at, step) => chips.forEach((chip, i) => {
+      if (i === from) return;
+      const slot = from < at && i > from && i <= at ? i - 1 : from > at && i >= at && i < from ? i + 1 : i;
+      chip.style.transform = slot === i ? "" : `translateX(${(slot - i) * step}px)`;
+    });
+    favs.addEventListener("pointerdown", (event) => {
+      const chip = event.target.closest(".fav");
+      if (!chip || event.button !== 0) return;
+      press = { chip, id: chip.dataset.id, x: event.clientX, y: event.clientY, drag: false };
+      press.timer = setTimeout(() => { if (press) startDrag(); }, 280);
+      chip.setPointerCapture(event.pointerId);
+    });
+    favs.addEventListener("pointermove", (event) => {
+      if (!press) return;
+      if (!press.drag) {
+        if (Math.hypot(event.clientX - press.x, event.clientY - press.y) < 6) return;
+        clearTimeout(press.timer);
+        startDrag();
+      }
+      const edge = favs.getBoundingClientRect();
+      if (event.clientX < edge.left + 20) favs.scrollLeft -= 10;
+      else if (event.clientX > edge.right - 20) favs.scrollLeft += 10;
+      const { chips, from, step, chip } = press;
+      const dx = event.clientX - press.x + favs.scrollLeft - press.scroll0;
+      chip.style.transform = `translateX(${dx}px) scale(1.1)`;
+      press.at = Math.max(0, Math.min(chips.length - 1, Math.round((chip.offsetLeft + dx - chips[0].offsetLeft) / step)));
+      shift(chips, from, press.at, step);
+    });
+    const end = (event) => {
+      if (!press) return;
+      const { chip, id, drag, from, at, step } = press;
+      clearTimeout(press.timer);
+      press = null;
+      if (!drag) return event.type === "pointerup" ? switchList(id) : undefined;
+      // A drag that ends isn't a click: swallow the click the release would send.
+      window.addEventListener("click", (click) => { click.stopPropagation(); click.preventDefault(); }, { capture: true, once: true });
+      const done = () => { favs.classList.remove("sorting"); for (const each of views) each.renderFavorites(); };
+      if (event.type !== "pointerup" || at === from) {
+        chip.classList.remove("held");
+        chip.style.transform = "";
+        shift(chipsOf(), -1, -1, step);
+        return setTimeout(done, 180);
+      }
+      const order = favorites().filter((each) => each !== id);
+      order.splice(at, 0, id);
+      data.favorites = order;
       save();
-      return renderRows();
-    }
-    let at = target.index;
-    if (list.sort) {
-      // A sorted list has no hand order to change: keep the order on screen, drop the sort, and
-      // place the symbol where the gap was.
-      let next = target.before;
-      if (next === held) next = held.nextElementSibling;
-      list.symbols = groups(list).flatMap((group) => (group.name === null ? group.symbols : [SECTION + group.name, ...group.symbols]));
-      delete list.sort;
-      const rest = list.symbols.filter((item) => item !== entry);
-      const ahead = next && (next.dataset.symbol ?? SECTION + next.dataset.section);
-      at = ahead == null ? rest.length : rest.indexOf(ahead);
-      if (at < 0) at = rest.length;
-      toast("Sort cleared: the list keeps the order you set");
-    }
-    const without = list.symbols.filter((item) => item !== entry);
-    without.splice(at, 0, entry);
-    list.symbols = without;
+      chip.classList.replace("held", "settling");
+      chip.style.transform = `translateX(${(at - from) * step}px)`;
+      setTimeout(done, 180);
+    };
+    favs.addEventListener("wheel", (event) => {
+      if (favs.scrollWidth <= favs.clientWidth || Math.abs(event.deltaY) < Math.abs(event.deltaX)) return;
+      favs.scrollLeft += event.deltaY;
+      event.preventDefault();
+    }, { passive: false });
+    favs.addEventListener("pointerup", end);
+    favs.addEventListener("pointercancel", end);
+    favs.addEventListener("contextmenu", (event) => {
+      const chip = event.target.closest(".fav");
+      if (!chip) return;
+      openMenu(event, [{ label: "Remove from favorites", run: () => toggleFavorite(chip.dataset.id) }]);
+    });
+  }
+
+  function switchList(id) {
+    if (id === list().id) return;
+    data.recent = [id, list().id, ...(data.recent || [])].filter((each, i, all) => all.indexOf(each) === i).slice(0, 8);
+    prefs().active = id;
+    picked = null;
+    save();
+    keep();
+    view.render();
+  }
+
+  // The list button's dropdown: a few recent lists to jump between, and "Open list…" for all of them.
+  function openDropdown(event) {
+    const box = event.currentTarget.getBoundingClientRect();
+    const byId = new Map(data.lists.map((each) => [each.id, each]));
+    const active = list().id;
+    const ids = [...new Set([active, ...(data.recent || []), ...data.lists.map((each) => each.id)])].filter((id) => byId.has(id)).slice(0, 5);
+    const flags = active === FLAGGED;
+    openMenu({ clientX: box.left, clientY: box.bottom + 4, preventDefault() {} }, [
+      { heading: "Recently used" },
+      ...ids.map((id) => ({ label: `${byId.get(id).name} · ${symbolsOf(byId.get(id)).length}`, checked: id === active, run: () => switchList(id) })),
+      { label: "Open list…", hint: "⇧W", run: openPicker },
+      { label: favorites().includes(active) ? "Remove from favorites" : "Add to favorites", run: () => toggleFavorite(active) },
+      "-",
+      { label: "New list…", run: () => menu("new") },
+      !flags && { label: "Rename list…", run: () => menu("rename") },
+      { label: "Import from TradingView…", run: () => menu("import") },
+      "-",
+      { label: flags ? "Clear all flags…" : "Delete list…", danger: true, run: () => menu("delete") },
+    ], event.currentTarget);
+  }
+
+  function render() {
+    const shown = list();
+    select.innerHTML = `<span>${escapeHtml(shown.name)} · ${symbolsOf(shown).length}</span><i aria-hidden="true">▾</i>`;
+    renderFavorites();
+    renderRows();
+    loadQuotes(symbolsOf(shown));
+  }
+
+  function renderHeader(shown) {
+    const keys = ["symbol", ...columns()];
+    const sort = shown.sort || {};
+    const arrow = (key) => (sort.key === key ? `<i class="sort-arrow">${sort.dir === "asc" ? "▲" : "▼"}</i>` : "");
+    cols.innerHTML =
+      `<span class="fl" title="Flag: click a row's flag to mark it">${FLAG_SVG}</span>` +
+      `<span data-sort="symbol" data-col="symbol">Symbol${arrow("symbol")}${keys.length > 1 ? gripHtml(false) : ""}</span>` +
+      columns().map((key) => `<span data-sort="${key}" data-col="${key}" draggable="true"${COLUMNS[key].title ? ` title="${escapeHtml(COLUMNS[key].title)}"` : ""}>${key === "buzz" ? buzzLabel({ session: buzzSession() }) : COLUMNS[key].label}${arrow(key)}${key === keys[keys.length - 1] ? "" : gripHtml(false)}</span>`).join("") +
+      `<span></span>`;
+    setGrid();
+  }
+
+  // Click a header: descending first for numbers (A–Z for symbols), then flipped, then off. The
+  // sort belongs to the list, so every view of it follows.
+  function cycleSort(key) {
+    const shown = list();
+    const first = key === "symbol" || COLUMNS[key]?.left ? "asc" : "desc";
+    const sort = shown.sort;
+    if (!sort || sort.key !== key) shown.sort = { key, dir: first };
+    else if (sort.dir === first) shown.sort = { key, dir: first === "asc" ? "desc" : "asc" };
+    else delete shown.sort;
     save();
     renderRows();
-  });
-  rows.addEventListener("dragend", endDrag);
-  // A list to drop a symbol on: the tray's buttons and the favorites' circles. ⌥ copies.
-  const dropOn = (zone, selector) => {
-    zone.addEventListener("dragenter", (event) => { if (dragged != null && event.target.closest(selector)) event.preventDefault(); });
-    zone.addEventListener("dragover", (event) => {
-      const chip = event.target.closest(selector);
-      clearDrop(zone, ["drop-over"]);
-      if (!chip || dragged == null || chip.dataset.list === data.active || chip.dataset.list === FLAGGED) return;
-      event.preventDefault();
-      event.dataTransfer.dropEffect = event.altKey ? "copy" : "move";
-      chip.classList.add("drop-over");
-    });
-    zone.addEventListener("dragleave", (event) => {
-      if (!zone.contains(event.relatedTarget)) clearDrop(zone, ["drop-over"]);
-    });
-    zone.addEventListener("drop", (event) => {
-      const chip = event.target.closest(selector);
-      const entry = dragged;
-      endDrag();
-      if (!chip || entry == null || chip.dataset.list === data.active || chip.dataset.list === FLAGGED) return;
-      event.preventDefault();
-      moveSymbol(entry, chip.dataset.list, event.altKey);
-    });
-  };
-  dropOn(tray, "[data-list]");
-  dropOn(favs, ".fav");
-}
+  }
 
-export function bindWatchlists() {
-  $("details").addEventListener("toggle", (event) => {
-    if (event.target.matches(".dt-fund")) store.set("fundamentalsFold", !event.target.open);
-  }, true);
+  function rowHtml(symbol, chart, mine) {
+    const quote = quotes.get(symbol);
+    const cls = quote ? (quote.change >= 0 ? "up" : "down") : "";
+    const scanned = latestDeck && latestDeck.has(ticker(symbol));
+    const mark = ticker(symbol) === mine ? " active" : ticker(symbol) === chart ? " found" : "";
+    return `<div class="hw-row${mark}" data-symbol="${escapeHtml(symbol)}" draggable="true">` +
+      flagCell(symbol) +
+      `<span class="sym">${escapeHtml(ticker(symbol))}${scanned ? `<i class="in-scan" title="In the latest scan"></i>` : ""}</span>` +
+      columns().map((key) => {
+        const col = COLUMNS[key];
+        return `<span class="num ${col.signed ? cls : ""}${col.left ? " l" : ""}"${col.left && quote?.industry ? ` title="${escapeHtml(quote.industry)}"` : ""}>${quote ? col.text(quote) : key === "last" ? "—" : ""}</span>`;
+      }).join("") +
+      `<button class="hw-x" data-remove="${escapeHtml(symbol)}" title="Remove from list">×</button></div>`;
+  }
+
+  function renderOwnRows() {
+    const shown = list();
+    if (columns().some((key) => FUNDAMENTAL_KEYS.includes(key))) ensureSummaries(symbolsOf(shown), null, renderOwnRows);
+    watchViews();
+    const chart = ticker(chartSymbol());
+    // A symbol opened from elsewhere, not by working through this list: sort by prices now.
+    if (chart !== charted && chart !== picked) held.release();
+    charted = chart;
+    const listed = new Set(symbolsOf(shown).map(ticker));
+    if (!picked || !listed.has(picked)) picked = listed.has(chart) ? chart : null;
+    const collapsed = new Set(shown.collapsed || []);
+    renderHeader(shown);
+    rows.innerHTML = shown.symbols.length ? groups(shown, held).map((group) =>
+      (group.name === null ? "" :
+        `<div class="hw-sec${collapsed.has(group.name) ? " collapsed" : ""}" data-section="${escapeHtml(group.name)}" draggable="true" title="${collapsed.has(group.name) ? "Click to expand" : "Click to collapse"}">` +
+        `<i class="caret"><svg viewBox="0 0 12 12"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg></i><span>${escapeHtml(group.name)}</span><em>${group.symbols.length}${collapsed.has(group.name) && group.symbols.length ? " hidden" : ""}</em>` +
+        `<button class="hw-x" data-remove-section="${escapeHtml(group.name)}" title="Remove section (keeps its symbols)">×</button></div>`) +
+      (collapsed.has(group.name) ? "" : group.symbols.map((symbol) => rowHtml(symbol, chart, picked)).join(""))).join("")
+      : "";
+    if (!shown.symbols.length && document.body.classList.contains("panels")) {
+      rows.innerHTML = shown.id === FLAGGED
+        ? '<div class="pn-empty">Press Shift+F to flag the chart symbol.</div>'
+        : '<div class="pn-empty">This list is empty.<button class="mini">＋ Add symbols</button></div>';
+      rows.querySelector("button")?.addEventListener("click", askSymbols);
+    }
+    // Scroll to the outlined or active row only when it changes: a redraw for a flag or a price
+    // keeps the list where you left it.
+    const found = rows.querySelector(".found") || rows.querySelector(".active");
+    const reveal = found ? `${shown.id}|${found.dataset.symbol}` : "";
+    if (found && reveal !== revealed) {
+      const across = rows.scrollLeft;
+      found.scrollIntoView({ block: "nearest" });
+      rows.scrollLeft = across;
+    }
+    revealed = reveal;
+  }
+
+  function refreshRow(symbol, directionOf, only = null) {
+    const quote = quotes.get(symbol);
+    const row = quote && rows.querySelector(`.hw-row[data-symbol="${CSS.escape(symbol)}"]`);
+    if (!row) return;
+    const cells = row.querySelectorAll(".num");
+    columns().forEach((key, i) => {
+      const col = COLUMNS[key];
+      if (col.left || !cells[i] || (only && !only.includes(key))) return;
+      flashCell(cells[i], col.text(quote), directionOf(key));
+      if (col.signed) {
+        cells[i].classList.toggle("up", quote.change >= 0);
+        cells[i].classList.toggle("down", quote.change < 0);
+      }
+    });
+  }
+
+  // ---------- editing ----------
+
+  async function askSymbols() {
+    const text = await askSymbolsPanel({ listName: list().name });
+    if (text) addSymbols(text, list().id);
+  }
+
+  // Removing a section keeps its symbols: they join the section above.
+  function removeSection(name) {
+    const shown = list();
+    shown.symbols = shown.symbols.filter((entry) => entry !== SECTION + name);
+    shown.collapsed = (shown.collapsed || []).filter((item) => item !== name);
+    save();
+    renderWatchlists();
+  }
+
+  function toggleSection(name) {
+    const shown = list();
+    const collapsed = new Set(shown.collapsed || []);
+    collapsed.has(name) ? collapsed.delete(name) : collapsed.add(name);
+    shown.collapsed = [...collapsed];
+    save();
+    renderRows();
+  }
+
+  function step(delta) {
+    const symbols = shownSymbols(list(), held);
+    if (!symbols.length) return;
+    // From the chart's symbol, or the highlighted row when the chart is on one not in the list.
+    let at = symbols.findIndex((symbol) => ticker(symbol) === ticker(chartSymbol()));
+    if (at < 0) at = symbols.findIndex((symbol) => ticker(symbol) === picked);
+    const next = at < 0 ? 0 : at + delta;
+    if (next < 0 || next >= symbols.length) return toast(next < 0 ? "Top of the list" : "End of the list");
+    picked = ticker(symbols[next]);
+    actions.openSymbol(symbols[next], { from: root });
+  }
+
+  function neighbors(offsets) {
+    const symbols = shownSymbols(list(), held);
+    const at = symbols.findIndex((symbol) => ticker(symbol) === ticker(chartSymbol()));
+    if (at < 0) return [];
+    return offsets.map((offset) => symbols[at + offset]).filter(Boolean);
+  }
+
+  async function menu(action) {
+    const shown = list();
+    if (action.startsWith("col:")) {
+      const key = action.slice(4);
+      const now = columns();
+      prefs().columns = now.includes(key) ? now.filter((item) => item !== key) : [...now, key];
+      if (shown.sort && !prefs().columns.includes(shown.sort.key) && shown.sort.key !== "symbol") delete shown.sort;
+    } else if (action === "section") {
+      const name = await promptDialog({ title: "Add a section", placeholder: "Section name", ok: "Add" });
+      if (!name || !name.trim()) return;
+      shown.symbols.push(SECTION + name.trim().replace(/,/g, " "));
+    } else if (action === "new") {
+      const id = await newWatchlist();
+      if (!id) return;
+      prefs().active = id;
+    } else if (shown.id === FLAGGED && action === "rename") {
+      return toast("Flagged is built in");
+    } else if (shown.id === FLAGGED && action === "delete") {
+      if (!shown.symbols.length || !(await confirmDialog({ title: `Clear all ${shown.symbols.length} flags?`, ok: "Clear flags", danger: true }))) return;
+      shown.symbols = [];
+      actions.flagsChanged();
+    } else if (action === "rename") {
+      const name = await promptDialog({ title: "Rename watchlist", value: shown.name, ok: "Rename" });
+      if (!name || !name.trim()) return;
+      shown.name = name.trim();
+    } else if (action === "delete") {
+      if (data.lists.length === 1) return toast("Keep at least one list");
+      const sure = await confirmDialog({
+        title: `Delete “${shown.name}”?`, message: `The list and its ${symbolsOf(shown).length} symbols are removed.`, ok: "Delete list", danger: true,
+      });
+      if (!sure) return;
+      data.lists = data.lists.filter((item) => item.id !== shown.id);
+      if (data.active === shown.id) data.active = data.lists[0].id;
+      prefs().active = data.lists[0].id;
+    } else if (action === "import") {
+      const text = await promptDialog({
+        title: "Import from TradingView", message: "Paste a watchlist export (the .txt contents), or tickers separated by commas.",
+        multiline: true, ok: "Import", hint: "Ctrl+Enter imports",
+      });
+      if (!text) return;
+      const symbols = parseTradingView(text).map((token) => (token.startsWith("NYSEARCA:") ? token.replace("NYSEARCA:", "AMEX:") : token));
+      const added = symbols.filter((entry) => !shown.symbols.includes(entry));
+      shown.symbols.push(...added);
+      const count = added.filter((entry) => !isSection(entry)).length;
+      toast(`Imported ${count} symbol${count === 1 ? "" : "s"} into ${shown.name}`);
+    }
+    save();
+    keep();
+    renderWatchlists();
+  }
+
+  function listItems() {
+    const shown = list();
+    return [
+      { heading: shown.name },
+      shown.id !== FLAGGED && { label: "Add symbols…", run: askSymbols },
+      { label: "Add section…", run: () => menu("section") },
+      { label: favorites().includes(shown.id) ? "Remove from favorites" : "Add to favorites", run: () => toggleFavorite(shown.id) },
+    ];
+  }
+
+  // Right-click a column header: sort, hide, reset its width, tick columns, reset them all.
+  function headerMenu(event, key) {
+    const shown = list();
+    const asc = key === "symbol" || COLUMNS[key]?.left;
+    const sorts = !key ? [] : [[asc ? "A–Z" : "Low–high", "asc"], [asc ? "Z–A" : "High–low", "desc"]].map(([label, dir]) => ({
+      label: `Sort ${label}`, checked: shown.sort?.key === key && shown.sort.dir === dir,
+      run: () => { shown.sort = { key, dir }; held.release(); save(); renderRows(); },
+    }));
+    if (key && shown.sort?.key === key) sorts.push({ label: "Clear sort", run: () => { delete shown.sort; save(); renderRows(); } });
+    openMenu(event, columnItems({
+      label: !key ? "Columns" : key === "symbol" ? "Symbol" : COLUMNS[key].label, sorts,
+      hide: key && key !== "symbol" && (() => menu(`col:${key}`)),
+      resetWidth: key && prefs().widths?.[key] && (() => { delete prefs().widths[key]; save(); keep(); view.render(); }),
+      columns: Object.entries(COLUMNS).filter(([each]) => offered(each)).map(([each, col]) => ({
+        label: col.label, checked: columns().includes(each), run: () => menu(`col:${each}`),
+      })),
+      reset: () => { delete prefs().columns; delete prefs().widths; save(); keep(); view.render(); },
+    }));
+  }
+
+  // ---------- drag and drop ----------
+
+  let dragged = null; // the list entry being dragged
+  let draggedSection = null; // or the section's name
+  // While a row or section is held the rows below slide aside to open its landing slot. Rows are
+  // measured by layout (offsetTop), not by where a slide has put them, so the target can't flicker.
+  let lift = null; // { els: the list's rows and headers, start, end: the held block, before: where it lands }
+  const contentY = (event) => event.clientY - rows.getBoundingClientRect().top + rows.scrollTop + rows.offsetTop;
+
+  function slide(before) {
+    const { els, start, end } = lift;
+    const t = before ? els.indexOf(before) : els.length;
+    lift.before = before;
+    const room = (end < els.length ? topOf(els[end]) : topOf(els[end - 1]) + els[end - 1].offsetHeight) - topOf(els[start]);
+    els.forEach((el, i) => {
+      const shift = t > end && i >= end && i < t ? -room : t < start && i >= t && i < start ? room : 0;
+      el.style.transform = shift ? `translateY(${shift}px)` : "";
+    });
+  }
+
+  // Where a drop at this pointer goes: { index, before: the element it lands in front of (null:
+  // the end), mark(): extra highlight } or null.
+  function dropTarget(event) {
+    const shown = list();
+    if (draggedSection != null) return sectionTarget(event, shown);
+    const { els } = lift;
+    const y = contentY(event);
+    const without = shown.symbols.filter((entry) => entry !== dragged);
+    const hit = els.find((el) => y < topOf(el) + el.offsetHeight);
+    if (!hit) return { index: without.length, before: null, mark() {} };
+    if (hit.dataset.symbol != null) {
+      if (hit.dataset.symbol === dragged) return null;
+      const after = y > topOf(hit) + hit.offsetHeight / 2;
+      return { index: without.indexOf(hit.dataset.symbol) + (after ? 1 : 0), before: after ? hit.nextElementSibling : hit, mark() {} };
+    }
+    // A header's top third is just above the section (out of it), the rest the top of it.
+    const above = y < topOf(hit) + hit.offsetHeight / 3;
+    const at = without.indexOf(SECTION + hit.dataset.section);
+    return {
+      index: above ? at : at + 1, before: above ? hit : hit.nextElementSibling,
+      mark: () => !above && hit.classList.add("drop-into"),
+    };
+  }
+
+  // A section goes before or after another (by where the pointer is in its block), or to the end.
+  function sectionTarget(event, shown) {
+    const [start, end] = blockOf(shown.symbols, draggedSection);
+    const without = [...shown.symbols.slice(0, start), ...shown.symbols.slice(end)];
+    const { els } = lift;
+    const y = contentY(event);
+    const hit = els.find((el) => y < topOf(el) + el.offsetHeight);
+    const none = { index: without.length, before: null, mark() {} };
+    if (!hit) return none;
+    let at = els.indexOf(hit);
+    while (at >= 0 && !els[at].classList.contains("hw-sec")) at--;
+    const first = els.findIndex((el) => el.classList.contains("hw-sec"));
+    if (at < 0) return { index: blockOf(without, els[first].dataset.section)[0], before: els[first], mark() {} }; // symbols above the first section
+    const header = els[at];
+    if (header.dataset.section === draggedSection) return null;
+    const last = blockEnd(els, at);
+    const after = y > (topOf(header) + topOf(els[last - 1]) + els[last - 1].offsetHeight) / 2;
+    const [from, to] = blockOf(without, header.dataset.section);
+    return { index: after ? to : from, before: after ? els[last] || null : header, mark() {} };
+  }
+
+  function bindDrag() {
+    const endDrag = () => {
+      dragged = null;
+      draggedSection = null;
+      tray.hidden = true;
+      if (lift) {
+        for (const el of lift.els) el.style.transform = "";
+        lift = null;
+      }
+      rows.classList.remove("sorting");
+      clearDrop(root, [...DROP_MARKS, "dragging"]);
+    };
+    rows.addEventListener("dragstart", (event) => {
+      const row = event.target.closest(".hw-row[data-symbol]");
+      const section = !row && event.target.closest(".hw-sec");
+      if (!row && !section) return;
+      if (row) dragged = row.dataset.symbol;
+      else draggedSection = section.dataset.section;
+      event.dataTransfer.effectAllowed = "copyMove";
+      event.dataTransfer.setData("text/plain", row ? ticker(dragged) : section.dataset.section);
+      const els = [...rows.children];
+      const start = els.indexOf(row || section);
+      lift = { els, start, end: blockEnd(els, start), before: undefined };
+      // Hide the held rows once the browser has taken its drag picture of them.
+      setTimeout(() => {
+        if (!lift) return;
+        rows.classList.add("sorting");
+        lift.els.slice(lift.start, lift.end).forEach((el) => el.classList.add("lifted"));
+      }, 0);
+      // A symbol can also be dropped on another watchlist: a favorite's circle, or the tray.
+      const others = data.lists.filter((each) => each.id !== list().id && each.id !== FLAGGED);
+      const loose = others.filter((each) => !favorites().includes(each.id));
+      tray.hidden = !row || !loose.length;
+      tray.style.top = favs.hidden ? "" : `${favs.offsetTop + favs.offsetHeight + 6}px`;
+      tray.innerHTML = `<span>Move to</span>` + loose.map((each) =>
+        `<button data-list="${escapeHtml(each.id)}">${escapeHtml(each.name)}</button>`).join("");
+    });
+    // Rows sliding under a still pointer make the browser enter a new element: accept it too, or
+    // a release right then would be refused.
+    rows.addEventListener("dragenter", (event) => { if (lift) event.preventDefault(); });
+    rows.addEventListener("dragover", (event) => {
+      if (!lift || (dragged == null && draggedSection == null)) return;
+      const target = dropTarget(event);
+      clearDrop(rows, ["drop-into"]);
+      if (!target) return slide(lift.start < lift.els.length ? lift.els[lift.start] : null);
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      if (target.before !== lift.before) slide(target.before);
+      target.mark();
+    });
+    rows.addEventListener("drop", (event) => {
+      if (!lift || (dragged == null && draggedSection == null)) return;
+      const target = dropTarget(event);
+      const entry = dragged;
+      const section = draggedSection;
+      const moving = lift.els[lift.start];
+      endDrag();
+      if (!target) return;
+      event.preventDefault();
+      const shown = list();
+      if (section != null) {
+        const [start, end] = blockOf(shown.symbols, section);
+        const block = shown.symbols.slice(start, end);
+        const without = [...shown.symbols.slice(0, start), ...shown.symbols.slice(end)];
+        without.splice(target.index, 0, ...block);
+        shown.symbols = without;
+        save();
+        return renderRows();
+      }
+      let at = target.index;
+      if (shown.sort) {
+        // A sorted list has no hand order to change: keep the order on screen, drop the sort,
+        // and place the symbol where the gap was.
+        let next = target.before;
+        if (next === moving) next = moving.nextElementSibling;
+        shown.symbols = groups(shown, held).flatMap((group) => (group.name === null ? group.symbols : [SECTION + group.name, ...group.symbols]));
+        delete shown.sort;
+        const rest = shown.symbols.filter((item) => item !== entry);
+        const ahead = next && (next.dataset.symbol ?? SECTION + next.dataset.section);
+        at = ahead == null ? rest.length : rest.indexOf(ahead);
+        if (at < 0) at = rest.length;
+        toast("Sort cleared: the list keeps the order you set");
+      }
+      const without = shown.symbols.filter((item) => item !== entry);
+      without.splice(at, 0, entry);
+      shown.symbols = without;
+      save();
+      renderRows();
+    });
+    rows.addEventListener("dragend", endDrag);
+    // A list to drop a symbol on: the tray's buttons and the favorites' circles. ⌥ copies.
+    const dropOn = (zone, selector) => {
+      zone.addEventListener("dragenter", (event) => { if (dragged != null && event.target.closest(selector)) event.preventDefault(); });
+      zone.addEventListener("dragover", (event) => {
+        const chip = event.target.closest(selector);
+        clearDrop(zone, ["drop-over"]);
+        if (!chip || dragged == null || chip.dataset.list === list().id || chip.dataset.list === FLAGGED) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = event.altKey ? "copy" : "move";
+        chip.classList.add("drop-over");
+      });
+      zone.addEventListener("dragleave", (event) => {
+        if (!zone.contains(event.relatedTarget)) clearDrop(zone, ["drop-over"]);
+      });
+      zone.addEventListener("drop", (event) => {
+        const chip = event.target.closest(selector);
+        const entry = dragged;
+        endDrag();
+        if (!chip || entry == null || chip.dataset.list === list().id || chip.dataset.list === FLAGGED) return;
+        event.preventDefault();
+        moveSymbol(entry, chip.dataset.list, event.altKey, list());
+      });
+    };
+    dropOn(tray, "[data-list]");
+    dropOn(favs, ".fav");
+  }
+
+  // ---------- binding ----------
+
+  // The view you press, right-click or type in becomes the one the keys and menus act on.
+  for (const type of ["pointerdown", "contextmenu", "focusin"]) root.addEventListener(type, () => { current = view; }, true);
   bindDrag();
   bindFavorites();
-  $("wl-select").addEventListener("click", openWatchlistDropdown);
-  $("wl-rows").addEventListener("pointerover", (event) => {
+  select.addEventListener("click", openDropdown);
+  rows.addEventListener("pointerover", (event) => {
     const row = event.target.closest(".hw-row[data-symbol]");
     if (row) warmSymbol(row.dataset.symbol);
   });
@@ -1125,44 +1190,44 @@ export function bindWatchlists() {
     if (event.shiftKey || event.target.closest(".hw-row[data-symbol]")) return;
     openMenu(event, listItems());
   };
-  document.querySelector(".hw-head").addEventListener("contextmenu", listMenuAt);
-  $("wl-plus").addEventListener("click", () => (activeList().id === FLAGGED ? toast("Flag symbols with Shift+F") : askSymbols()));
-  $("wl-rows").addEventListener("contextmenu", listMenuAt);
-
-  bindColumns($("wl-cols"), {
+  root.querySelector(".hw-head").addEventListener("contextmenu", listMenuAt);
+  plus.addEventListener("click", () => (list().id === FLAGGED ? toast("Flag symbols with Shift+F") : askSymbols()));
+  rows.addEventListener("contextmenu", listMenuAt);
+  bindColumns(cols, {
     width: widthOf,
     setWidth(key, px, final) {
-      data.widths = { ...data.widths, [key]: px };
-      if (px == null) delete data.widths[key];
+      prefs().widths = { ...prefs().widths, [key]: px };
+      if (px == null) delete prefs().widths[key];
       setGrid();
-      if (final) save();
+      if (final) { save(); keep(); }
     },
     move(key, target) {
       if (target === "symbol") return; // Symbol stays first
-      data.columns = moved(columns(), key, target);
+      prefs().columns = moved(columns(), key, target);
       save();
-      renderWatchlists();
+      keep();
+      view.render();
     },
   });
   // The header follows the rows sideways, and a sideways scroll on it scrolls them.
-  $("wl-rows").addEventListener("scroll", () => {
-    $("wl-head").scrollLeft = $("wl-rows").scrollLeft;
-    $("side-home").classList.toggle("wl-across", $("wl-rows").scrollLeft > 0);
+  rows.addEventListener("scroll", () => {
+    head.scrollLeft = rows.scrollLeft;
+    root.classList.toggle("wl-across", rows.scrollLeft > 0);
   });
-  $("wl-head").addEventListener("wheel", (event) => {
+  head.addEventListener("wheel", (event) => {
     if (!event.deltaX && !event.shiftKey) return;
     event.preventDefault();
-    $("wl-rows").scrollLeft += event.deltaX || event.deltaY;
+    rows.scrollLeft += event.deltaX || event.deltaY;
   }, { passive: false });
-  $("wl-cols").addEventListener("contextmenu", (event) => {
-    const head = event.target.closest("[data-col]");
-    if (wantsMenu(event)) headerMenu(event, head ? head.dataset.col : null);
+  cols.addEventListener("contextmenu", (event) => {
+    const header = event.target.closest("[data-col]");
+    if (wantsMenu(event)) headerMenu(event, header ? header.dataset.col : null);
   });
-  $("wl-cols").addEventListener("click", (event) => {
+  cols.addEventListener("click", (event) => {
     const header = event.target.closest("[data-sort]");
     if (header) cycleSort(header.dataset.sort);
   });
-  $("wl-rows").addEventListener("click", (event) => {
+  rows.addEventListener("click", (event) => {
     const removeSec = event.target.closest("[data-remove-section]");
     if (removeSec) return removeSection(removeSec.dataset.removeSection);
     const section = event.target.closest(".hw-sec");
@@ -1170,17 +1235,52 @@ export function bindWatchlists() {
     const flag = event.target.closest("[data-flag]");
     if (flag) return toggleFlag(flag.dataset.flag);
     const remove = event.target.closest("[data-remove]");
-    if (remove) return removeSymbol(remove.dataset.remove);
+    if (remove) return removeSymbol(remove.dataset.remove, list());
     const row = event.target.closest(".hw-row");
     if (!row) return;
     picked = ticker(row.dataset.symbol);
-    actions.openSymbol(row.dataset.symbol);
+    actions.openSymbol(row.dataset.symbol, { from: root });
   });
+
+  return Object.assign(view, {
+    list, render, renderFavorites, renderRows: renderOwnRows, refreshRow, openPicker, step, neighbors,
+    buzzing: () => columns().includes("buzz") || columns().includes("extVol"),
+  });
+}
+
+// A watchlist for a Panels workspace panel: `prefs` is its own { active, columns, widths }
+// (filled from the right panel's when missing), saved by `keep`. `drop()` forgets it.
+export function createWatchlistView(prefs, keep) {
+  prefs.active ??= data.active;
+  if (prefs.columns === undefined && data.columns) prefs.columns = [...data.columns];
+  if (prefs.widths === undefined && data.widths) prefs.widths = { ...data.widths };
+  const root = document.createElement("div");
+  root.className = "wv";
+  root.innerHTML = VIEW_HTML;
+  const view = createView(root, { prefs: () => prefs, keep });
+  views.add(view);
+  view.render();
+  return {
+    root,
+    drop() {
+      views.delete(view);
+      if (current === view) current = null;
+      watchViews();
+    },
+  };
+}
+
+export function bindWatchlists() {
+  $("details").addEventListener("toggle", (event) => {
+    if (event.target.matches(".dt-fund")) store.set("fundamentalsFold", !event.target.open);
+  }, true);
   $("details").addEventListener("click", (event) => {
     const button = event.target.closest(".dt-scan");
     if (button) actions.reviewSymbol(button.dataset.run, button.dataset.symbol);
     const industry = event.target.closest(".ind-link");
     if (industry) actions.openIndustry(industry.dataset.industry, detailsData?.symbol);
   });
+  main = createView($("side-home"), { prefs: () => data, keep: () => {} });
+  views.add(main);
   renderWatchlists();
 }

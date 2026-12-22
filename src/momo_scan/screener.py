@@ -137,6 +137,12 @@ def readings(
         prior = closes[-n - 1] if len(closes) > n else None
         return round(100.0 * (last.c / prior - 1), 2) if prior else None
 
+    def back_from(ago: int, n: int) -> float | None:
+        if len(closes) <= ago + n:
+            return None
+        then, prior = closes[-ago - 1], closes[-ago - n - 1]
+        return round(100.0 * (then / prior - 1), 2) if prior else None
+
     year = bars[-252:]
     high, low = max(bar.h for bar in year), min(bar.l for bar in year)
     prior_close = max((bar.c for bar in year[:-1]), default=last.c)
@@ -160,6 +166,10 @@ def readings(
         "m1": back(21),
         "m3": back(65),  # TC2000's "Price Percent Change 3 Month" is C65
         "m6": back(130),  # and 6 Month is C130
+        # The same returns as of a week ago, so an industry's rank can show its change.
+        "m1_wk": back_from(5, 21),
+        "m3_wk": back_from(5, 65),
+        "m6_wk": back_from(5, 130),
         "adr": round(adr, 2),
         "dvol": round(sum(bar.c * bar.v for bar in bars[-20:]) / 20 / 1e6, 2),
         "dvol1": round(last.c * last.v / 1e6, 2),

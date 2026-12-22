@@ -8,8 +8,10 @@ from momo_scan.buzz import BuzzService, session_at, usual, usual_at
 from momo_scan.intraday import IntradayService, IntradayStore
 from momo_scan.live import LiveHub
 from momo_scan.live.base import MARKET_TZ
+from momo_scan.sessions import is_session
 
 TODAY = date(2026, 10, 13)  # a Tuesday
+EVE = date(2026, 12, 24)  # a 1 p.m. close
 
 
 def et(day: date, hour: int, minute: int = 0) -> int:
@@ -20,7 +22,7 @@ def sessions_before(day: date, count: int) -> list[date]:
     out = []
     while len(out) < count:
         day -= timedelta(days=1)
-        if day.weekday() < 5:
+        if is_session(day):
             out.append(day)
     return out[::-1]
 
@@ -35,10 +37,12 @@ def bars(day: date, volume: float, start: tuple[int, int] = (7, 0), end: tuple[i
     return rows
 
 
-def buzz_service(tmp_path: Path, now: list[float], days: int = 20) -> BuzzService:
+def buzz_service(
+    tmp_path: Path, now: list[float], days: int = 20, before: date = TODAY
+) -> BuzzService:
     """20 past sessions of 1,000 shares every 5 minutes, 7:00-20:00."""
     store = IntradayStore(tmp_path / "intraday.db")
-    past = sessions_before(TODAY, days)
+    past = sessions_before(before, days)
     for day in past:
         store.upsert("NVDA", 5, bars(day, 1000.0))
     end = et(past[-1], 20)
@@ -64,16 +68,23 @@ class FakeProvider:
 
 
 def test_sessions_and_the_usual_curve() -> None:
-    assert session_at(6 * 60 + 59) is None
-    assert session_at(7 * 60)[0] == "pre" and session_at(9 * 60 + 29)[0] == "pre"
-    assert session_at(9 * 60 + 30)[0] == "regular" and session_at(16 * 60 + 4)[0] == "regular"
-    assert session_at(16 * 60 + 5)[0] == "post" and session_at(20 * 60) is None
+    def named(day: date, hour: int, minute: int = 0) -> str | None:
+        session = session_at(day, hour * 60 + minute)
+        return session and session[0]
+
+    assert named(TODAY, 6, 59) is None
+    assert named(TODAY, 7) == "pre" and named(TODAY, 9, 29) == "pre"
+    assert named(TODAY, 9, 30) == "regular" and named(TODAY, 16, 4) == "regular"
+    assert named(TODAY, 16, 5) == "post" and named(TODAY, 20) is None
+    # Christmas Eve closes at 1 p.m.; Christmas and weekends have no sessions.
+    assert named(EVE, 13, 4) == "regular" and named(EVE, 13, 5) == "post"
+    assert named(date(2026, 12, 25), 11) is None and named(date(2026, 12, 26), 11) is None
     marks = [100.0, 300.0, 600.0]
     assert usual_at(marks, 2.5) == 50.0  # halfway to the first mark
     assert usual_at(marks, 7.5) == 200.0
     assert usual_at(marks, 99) == 600.0
     slots = {day: [1.0] * 156 for day in sessions_before(TODAY, 4)}
-    assert usual(slots, TODAY, session_at(600)) == []  # too few days to know the usual
+    assert usual(slots, TODAY, "regular") == []  # too few days to know the usual
 
 
 def test_buzz_compares_today_with_the_same_time_of_day(tmp_path: Path) -> None:
@@ -100,6 +111,38 @@ def test_quiet_days_and_off_hours(tmp_path: Path) -> None:
     value = service.value("NVDA")
     assert value["session"] == "regular" and value["day"] == "2026-10-13"
     assert value["pct"] == -50.0
+
+
+def test_half_days_and_holidays_keep_the_exchange_hours(tmp_path: Path) -> None:
+    now = [float(et(EVE, 11, 1))]
+    service = buzz_service(tmp_path, now, before=EVE)
+    # Half the usual until 1 p.m., then a tenth of it.
+    rows = bars(EVE, 500.0, end=(13, 5), minutes=1) + bars(EVE, 100.0, start=(13, 5), minutes=1)
+    service.intraday.store.upsert("NVDA", 1, rows)
+    at = {}
+    for hour, minute in ((11, 1), (13, 3), (13, 31), (15, 59), (21, 0)):
+        now[0] = float(et(EVE, hour, minute))
+        value = service.value("NVDA")
+        at[hour, minute] = value["session"], value["pct"]
+    assert at[11, 1] == at[13, 3] == ("regular", -50.0)
+    # Post-market from 13:05, against the usual first minutes after a full day's close.
+    assert at[13, 31] == at[15, 59] == ("post", -90.0)
+    # The day's final Buzz stops at the close instead of sinking all afternoon.
+    assert at[21, 0] == ("regular", -50.0)
+    now[0] = float(et(EVE + timedelta(days=1), 11))  # Christmas: Thursday's, not -100%
+    value = service.value("NVDA")
+    assert (value["day"], value["pct"]) == ("2026-12-24", -50.0)
+
+
+def test_a_half_day_does_not_lower_the_usual_after_it(tmp_path: Path) -> None:
+    monday = date(2026, 11, 30)
+    friday = date(2026, 11, 27)  # closes at 1 p.m.
+    now = [float(et(monday, 21))]
+    service = buzz_service(tmp_path, now, before=monday)
+    store = service.intraday.store
+    store.upsert("NVDA", 5, [(*row[:5], 0.0) for row in bars(friday, 1.0, start=(13, 5))])
+    store.upsert("NVDA", 1, bars(monday, 1000.0, minutes=1))
+    assert service.value("NVDA")["pct"] == 0.0
 
 
 def test_no_buzz_without_enough_history(tmp_path: Path) -> None:

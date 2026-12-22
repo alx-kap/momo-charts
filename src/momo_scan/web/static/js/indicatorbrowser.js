@@ -145,6 +145,7 @@ function bindDrag() {
     };
     head.addEventListener("pointermove", drag);
     head.addEventListener("pointerup", stop);
+    head.addEventListener("lostpointercapture", stop, { once: true }); // a missed pointerup
   });
 }
 

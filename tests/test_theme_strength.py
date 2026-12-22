@@ -132,3 +132,32 @@ def test_change_from_open_for_stocks_themes_and_industries():
     rows = [_row(f"A{i}", "Oil", from_open=float(i)) for i in range(5)]
     oil = industry_strength(rows)["industries"][0]
     assert oil["from_open"] == 2.0 and oil["stocks"][0]["from_open"] is not None
+
+
+def test_industry_rs_rank_breadth_and_week_change():
+    from momo_scan.theme_strength import industry_strength
+
+    def group(name, now, then, **over):
+        return [_row(f"{name}{i}", name, m1=now, m3=now, m6=now, m1_wk=then, m3_wk=then,
+                     m6_wk=then, d200=1.0, from_high=2.0 if i < 2 else 9.0, **over)
+                for i in range(4)]
+
+    rows = group("Lead", 30.0, 5.0) + group("Mid", 10.0, 10.0) + group("Lag", -5.0, 20.0)
+    rows += [_row("THIN", "Lead", dvol=1.0)]  # counts toward the total, not the numbers
+    by = {i["name"]: i for i in industry_strength(rows)["industries"]}
+    assert [by[n]["rs"] for n in ("Lead", "Mid", "Lag")] == [83, 50, 17]
+    assert [by[n]["rs_chg"] for n in ("Lead", "Mid", "Lag")] == [66, 0, -66]
+    lead = by["Lead"]
+    assert (lead["members"], lead["count"], lead["m6"]) == (4, 5, 30.0)
+    assert (lead["above20"], lead["above200"], lead["near_high"]) == (100, 100, 50)
+    assert "m1_wk" not in lead
+
+
+def test_screener_returns_as_of_a_week_ago():
+    from momo_scan.screener import readings
+
+    bars = _bars([100.0 + n for n in range(200)])
+    row = readings(bars, {"symbol": "X:Y", "ticker": "Y"}, [])
+    closes = [bar.c for bar in bars]
+    assert row["m1_wk"] == round(100.0 * (closes[-6] / closes[-27] - 1), 2)
+    assert row["m6_wk"] == round(100.0 * (closes[-6] / closes[-136] - 1), 2)

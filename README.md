@@ -13,7 +13,7 @@ Apache 2.0. Python (FastAPI) on the server, plain JavaScript in the browser, no 
 The charts are drawn by a small engine written just for momo, so there's no charting library or
 other third-party code in the browser.
 
-![momo charts: an NVDA daily chart with moving averages and earnings markers, a watchlist with prices and days to earnings, and NVIDIA's quarterly fundamentals](docs/screenshots/hero.png)
+![momo charts: a Palantir daily chart with moving averages and earnings markers, a watchlist with prices and days to earnings, and Palantir's quarterly fundamentals](docs/screenshots/hero.png)
 
 ## Why momo charts
 
@@ -34,7 +34,7 @@ other third-party code in the browser.
 
 momo draws its charts with its own engine, in
 [`src/momo_scan/web/static/js/engine/`](src/momo_scan/web/static/js/engine/). It's five plain
-ES modules, under 70 KB, painting on canvas: candles, OHLC bars, lines and histograms in
+ES modules, about 70 KB, painting on canvas: candles, OHLC bars, lines and histograms in
 stacked panes, the price and time axes, the crosshair, panning, zooming and pinch. Nothing to
 install and nothing to build.
 
@@ -58,6 +58,7 @@ while you pan, and zoomed far out, 20 years of daily bars still scroll smoothly.
 - Bar Replay, to step a chart forward one bar at a time from any day in the past.
 - With live prices on, today's bar moves as the price does, and there's a tag for the pre-
   and post-market price.
+- Saved layouts, to keep a chart setup and come back to it.
 - Settings for colours, log and inverted scales and the status line, and a button that copies
   a picture of the chart.
 
@@ -71,6 +72,30 @@ while you pan, and zoomed far out, 20 years of daily bars still scroll smoothly.
   list.
 - A details panel for the stock on screen: price, 52-week range, returns from a week to a
   year, and eight quarters plus three years of EPS and sales with year-over-year growth.
+- Keep momo open in as many tabs and on as many computers as you like. Changes to lists,
+  drawings, layouts and saved screens are merged, so one window doesn't undo another's.
+
+### Panels workspace (beta)
+
+Arrange the whole chart screen yourself. The watchlist, details, screener, industry list and
+alerts become panels that dock on the left, right or bottom, share a spot as tabs, fold away,
+or float over the chart.
+
+- Open several watchlists and screeners at once, each with its own list or scan and its own
+  columns.
+- Link by colour: give a panel and a chart the same colour, and the panel opens its stocks on
+  that chart. In split view, one list can drive the left chart and another the right.
+- Focus mode (`\`) hides every panel and brings them back where they were. A lock keeps
+  things from moving by accident.
+- A status bar shows the market session with a countdown, the live feed and how fresh the data
+  is.
+- The arrangement is saved with your layouts.
+
+It's off by default while it's in beta. To turn it on, click the round button at the top left and
+switch on **Panels workspace (beta)**; the page reloads. It needs a window wider than 820 pixels,
+and you can switch back the same way.
+
+![The Panels workspace: two linked charts with a semiconductors list docked on the left, a leaders list and stock details on the right, the screener along the bottom and the industry list floating over the charts](docs/screenshots/panels.png)
 
 ### Screener
 
@@ -88,16 +113,32 @@ click one to chart it, use the arrow keys to step through.
 
 - **Industries:** which industries are leading and lagging today, this week, this month and
   over three months. Click one to see its stocks.
+- **Industry list:** every industry side by side, with the median return of its stocks from a
+  day to six months, a 1 to 99 strength rank and how far that rank moved in a week.
 - **Positioning:** where commercial hedgers, large speculators (hedge funds and CTAs) and
   small traders stand in each futures market, from the CFTC's weekly Commitments of Traders
   report.
 
-![The Market panel: industries ranked by today's median return, oil and gas leading, travel and life insurance lagging](docs/screenshots/market.png)
+![The Market panel: industries ranked by today's median return, auto manufacturers leading, shell companies and apparel retail lagging](docs/screenshots/market.png)
 
 ### Price alerts
 
 Press `⌥A` on a chart to set an alert, and drag its line to move it. The server checks alerts
 against live quotes, so you hear them in any open tab, even when that stock isn't on screen.
+If a stock splits, its alerts pause that morning instead of going off at the new price.
+
+## Desktop app
+
+There's an optional app for Mac and Windows on the
+[releases page](https://github.com/alx-kap/momo-charts/releases). It puts momo in its own window
+with tabs, and tabs of the same colour follow each other's symbol. It can run momo by itself,
+with nothing else to install, or connect to a momo you already have running. You still need the
+Schwab setup below.
+
+The builds aren't signed yet, so the first launch takes an extra step. On a Mac, open momo once,
+then go to System Settings → Privacy & Security → **Open Anyway**. On Windows, click **More
+info** → **Run anyway**. The browser version does everything the charts do, so the app is only
+there if you'd like it.
 
 ## Quick start
 
@@ -121,13 +162,13 @@ for your Schwab app's keys and then has you sign in.
    `https://127.0.0.1:8182` and the order limit to 0. momo never places orders.
 2. Wait for Schwab to approve it. That usually takes a few days. The app's page will then
    show an **App Key** and a **Secret**.
-3. Paste both into momo's Market data window and click **Save and connect**.
+3. Paste both into momo's Market data window and click **Save keys**.
 4. Click **Sign in to Schwab…** and approve. Your browser ends up on a page that fails to
    load; copy its address and paste it back into momo, since it carries the sign-in code.
    The sign-in lasts 7 days, and the live badge in the top bar warns you a day before it runs
    out.
 
-![The first-run Market data window: fields for the Schwab app key, secret and callback URL](docs/screenshots/first-run.png)
+![The first-run Market data window, walking through making a Schwab developer app and pasting its keys](docs/screenshots/first-run.png)
 
 ## Where the data comes from
 
@@ -173,8 +214,8 @@ order limit of 0.
 **Do I need Schwab?** For now, yes. Schwab is where the prices and history come from. Another
 provider can be added (see above).
 
-**Where does it run?** Anywhere Python 3.12 does. It's developed on Linux and used from a
-browser on a Mac. The server only listens on your own computer (127.0.0.1) unless you tell it
+**Where does it run?** Anywhere Python 3.12 does, or in the desktop app on a Mac or Windows PC.
+It's developed on Linux and used from a browser on a Mac. The server only listens on your own computer (127.0.0.1) unless you tell it
 otherwise.
 
 **Is it affiliated with TradingView or Schwab?** No. You reach Schwab's data through your own

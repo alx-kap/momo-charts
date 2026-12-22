@@ -1,3 +1,4 @@
+import { openMenu } from "./contextmenu.js";
 import { $, api, store, ticker, toast, typing } from "./util.js";
 import { actions, state } from "./state.js";
 import {
@@ -21,7 +22,7 @@ import { bindIndicatorBrowser, closeIndicatorBrowser, indicatorBrowserOpen, open
 import { bindIndicatorSettings, closeIndicatorSettings, indicatorSettingsOpen } from "./indicatorsettings.js";
 import { bindMenus } from "./menus.js";
 import { bindSidebar } from "./sidebar.js";
-import { bindLayouts, closeLayoutsMenu, saveLayout, layoutCommands, layoutsMenuOpen, syncLayouts } from "./layouts.js";
+import { bindLayouts, closeLayoutsMenu, saveLayout, layoutCommands, layoutsMenuOpen, settleLayout, syncLayouts } from "./layouts.js";
 import { startLive, watchLive } from "./live.js";
 import {
   bindDrawings, cancelDrawing, deleteSelected, drawingTool, drawingUndos, hasSelection, redo, removeAllDrawings, setTool, undo,
@@ -33,7 +34,8 @@ import { applyRails, bindRails, showAlerts, showScreener } from "./rails.js";
 import { bindReplay, exitReplay, replayDay, replayKey, replayOptions, startReplay } from "./replay.js";
 import { bindAlerts, loadAlerts, newAlert } from "./alerts.js";
 import { bindDesktop } from "./desktop.js";
-import { bindLink, closeLinkMenu, linkColor, linkMenuOpen, publish } from "./link.js";
+import { COLORS, bindLink, closeLinkMenu, linkColor, linkMenuOpen, publish } from "./link.js";
+import { toggleAllPanels, linkSwatches, panelLink, panelLinkOf, panelsOn, refreshPanelLinks } from "./panels.js";
 import {
   bindSymbolSearch, closeSymbolSearch, intervalBoxOpen, openIntervalBox, openSymbolSearch, rememberSymbol,
   symbolSearchOpen,
@@ -55,7 +57,10 @@ async function setMode(mode) {
   if (mode !== "review") state.prefetchToken++; // a deck prefetch stops when the deck is left
   store.set("mode", mode);
   renderModes(mode);
-  if (mode === "chart") return showHome();
+  if (mode === "chart") {
+    await showHome();
+    return settleLayout();
+  }
   await extra.show();
 }
 
@@ -133,6 +138,7 @@ const chartOptions = () => ({
 
 // Each open list highlights the row it was last stepped to and outlines the chart's symbol.
 function markLists() {
+  refreshPanelLinks();
   markActiveSymbol();
   markScreenerSymbol(state.home.symbol);
   markIndustrySymbol(state.home.symbol);
@@ -141,14 +147,14 @@ function markLists() {
 async function showHome({ follow = true, interval = false } = {}) {
   chartMessage(null);
   applyLevels(null);
-  markLists();
   const options = chartOptions();
   const replay = replayDay();
-  const details = renderDetails(state.home.symbol, { through: replay }); // shares the chart's request
   // The other chart follows when linked, and fills in when it shows nothing yet.
   const other = splitOn() && ((follow && linked()) || (interval && layout.sync.interval) || !shownSymbol(otherSide())) ? otherChart() : null;
   if (other && linked()) other.record.symbol = state.home.symbol;
   if (other && layout.sync.interval) other.record.interval = state.interval;
+  markLists();
+  const details = renderDetails(detailsSymbol(), { through: replay }); // shares the chart's request
   await Promise.all([
     showChart(state.home.symbol, null, { through: null, ...options, ...replayOptions(options.interval) }),
     other ? showOther(other) : null,
@@ -165,10 +171,16 @@ async function showHome({ follow = true, interval = false } = {}) {
   if (other && linked()) prefetchSymbols(next, other.record.interval, CHART_BARS[other.record.interval.slice(-1)]);
 }
 
-// Open a symbol from search, a watchlist or the palette, in whichever mode is showing.
-async function openSymbol(symbol) {
+// Open a symbol from search, a watchlist or the palette, in whichever mode is showing. `from`:
+// the list it came from; a panel with a link colour opens it on that colour's chart.
+let lastList = null;
+actions.focusPanelList = (list) => { lastList = list; };
+async function openSymbol(symbol, { from = null } = {}) {
   if (practicing()) return;
   if (state.mode !== "chart") return extra.openSymbol(symbol);
+  if (panelsOn() && from) lastList = from;
+  const side = from && sideOf(panelLink(from));
+  if (side && side !== activePane().side) activateChart(side);
   state.home.symbol = symbol;
   saveCharts();
   renderSymbolBar();
@@ -190,7 +202,7 @@ onChartLoad(({ pane, symbol, anonymous }) => {
 });
 
 function updateFundamentals({ pane, anonymous }) {
-  if ((state.mode === "chart" || state.mode === "review") && !anonymous && pane === activePane()) {
+  if ((state.mode === "chart" || state.mode === "review") && !anonymous && pane === (state.mode === "chart" ? detailsPane() : activePane())) {
     setDetailsFundamentals(pane.fundamentals());
   }
 }
@@ -213,7 +225,11 @@ function changeInterval(interval) {
 // range) and the crosshair.
 
 const stored = store.get("layout", {});
-const layout = { split: false, ratio: 0.5, active: "left", ...stored, sync: { symbol: true, interval: false, time: false, range: false, crosshair: true, ...stored.sync } };
+const layout = {
+  split: false, ratio: 0.5, active: "left", ...stored,
+  sync: { symbol: true, interval: false, time: false, range: false, crosshair: true, ...stored.sync },
+  links: { left: null, right: null, ...stored.links }, // each chart's link colour (panels.js)
+};
 const charts = {
   left: { symbol: state.home.symbol, interval: state.interval },
   right: { symbol: state.home.symbol, interval: "5m", ...layout.right },
@@ -222,8 +238,103 @@ delete charts.right.linked; // from the per-chart link buttons this menu replace
 const splitOn = () => layout.split && state.mode === "chart";
 const otherSide = () => (activePane().side === "left" ? "right" : "left");
 const otherChart = () => ({ side: otherSide(), record: charts[otherSide()] });
-const linked = () => layout.sync.symbol;
+// Symbol sync is between charts of one colour: a blue chart beside an uncoloured one keeps its own.
+const linked = () => layout.sync.symbol && (!panelsOn() || layout.links.left === layout.links.right);
 const shownSymbol = (side) => { const pane = side === "right" ? chartPane("right") : chartPane("left"); return pane && pane.shown().symbol; };
+
+// ---------- link colours ----------
+// With the Panels workspace on, each chart can have a colour, and so can each panel that opens
+// symbols. A panel opens its symbols on its colour's chart (making it the active one), outlines
+// that chart's symbol, and a coloured Details shows it; with no colour, or no chart of that
+// colour on screen, a panel works on the active chart, as always. Not the tabs' colours
+// (link.js), which link browser tabs.
+const sideOf = (color) => (!color || !panelsOn() ? null
+  : ["left", "right"].find((side) => layout.links[side] === color && (side === "left" || splitOn())) || null);
+const symbolOf = (side) => (side === activePane().side ? state.home.symbol : charts[side].symbol || state.home.symbol);
+const detailsSide = () => (state.mode === "chart" && sideOf(panelLinkOf("details"))) || activePane().side;
+const detailsSymbol = () => symbolOf(detailsSide());
+const detailsPane = () => chartPane(detailsSide()) || activePane();
+// The chart symbol a list outlines: its colour's chart's, or null for the active one's.
+actions.chartSymbolFor = (el) => {
+  const side = sideOf(panelLink(el));
+  return side ? symbolOf(side) : null;
+};
+
+// Resolve the effective route with the same rules used by openSymbol and Details.
+const sideLabel = (side) => side === "left" ? "Left" : "Right";
+actions.panelCharts = () => (splitOn() ? ["left", "right"] : ["left"]).map((side) => ({
+  side, color: layout.links[side], selected: sideOf(layout.links[side]) === side,
+  label: `${splitOn() ? sideLabel(side) + " · " : "Link to "}${ticker(symbolOf(side) || "—")}`,
+}));
+actions.panelDestination = (color) => {
+  const match = sideOf(color);
+  const missing = Boolean(color && !match);
+  const side = match || activePane().side;
+  const both = splitOn() && linked();
+  const target = both ? "Both" : !match ? "Active" : splitOn() ? sideLabel(side) : "Chart";
+  const hint = missing ? `No ${color} chart. Following the active chart` :
+    both ? "Symbol sync is on. Both charts change" :
+    match && splitOn() && layout.links.left === layout.links.right ? "Both charts match. Left takes priority" :
+    `Choose which chart to follow · ${sideLabel(side)}`;
+  return { label: `${missing ? "⚠ " : ""}${target} · ${ticker(symbolOf(side) || "—")} ▾`, hint, missing };
+};
+actions.assignPanelChart = (side) => {
+  const other = layout.links[side === "left" ? "right" : "left"];
+  if (!layout.links[side] || layout.links[side] === other) {
+    layout.links[side] = ["blue", "green"].find((color) => color !== other);
+    store.set("layout", layout);
+  }
+  return layout.links[side];
+};
+
+// Keep the link control beside the ticker as the legend updates.
+function paintPaneLinks() {
+  for (const [side, root] of [["left", $("chart-area")], ["right", $("chart-right")]]) {
+    const color = panelsOn() ? layout.links[side] : null;
+    root.classList.toggle("linked", Boolean(color));
+    if (color) root.style.setProperty("--pane-link", COLORS[color]);
+    if (!panelsOn()) continue;
+    let button = root.querySelector(".pane-link-button");
+    if (!button) {
+      button = document.createElement("button");
+      button.className = "pane-link-button";
+      button.dataset.tip = "Link colour";
+      button.setAttribute("aria-haspopup", "true");
+      button.innerHTML = '<i class="link-dot"></i>';
+      button.addEventListener("click", () => {
+        const rect = button.getBoundingClientRect();
+        openMenu({ clientX: rect.left, clientY: rect.bottom + 4, preventDefault() {} },
+          actions.paneLinkItem({ side }).items, button);
+      });
+      root.querySelector('[data-part="legend-title"]').before(button);
+    }
+    button.setAttribute("aria-label", `${sideLabel(side)} chart link colour · ${color || "None"}`);
+  }
+}
+
+// A colour changed (a chart's or a panel's): the outlines and Details follow.
+function linksChanged() {
+  paintPaneLinks();
+  markLists();
+  renderDetails(detailsSymbol(), { through: replayDay() }).then(() => setDetailsFundamentals(detailsPane().fundamentals()));
+}
+actions.linksChanged = linksChanged;
+
+function setPaneLink(side, color) {
+  layout.links[side] = color;
+  store.set("layout", layout);
+  linksChanged();
+}
+
+// The chart's right-click menu: its colour.
+actions.paneLinkItem = (pane) => panelsOn() && state.mode === "chart" && {
+  label: "Link colour", icon: `<i class="link-dot"${layout.links[pane.side] ? ` style="--c:${COLORS[layout.links[pane.side]]}"` : ""}></i>`,
+  items: [
+    { label: "No colour", checked: !layout.links[pane.side], run: () => setPaneLink(pane.side, null) },
+    "-",
+    ...linkSwatches(layout.links[pane.side], (name) => setPaneLink(pane.side, name)),
+  ],
+};
 
 // Write the active chart's symbol and timeframe back to its record, and keep everything.
 function saveCharts() {
@@ -280,13 +391,15 @@ function renderSplit() {
   $("charts").style.setProperty("--right-width", `${((1 - layout.ratio) * 100).toFixed(2)}%`);
   setCrosshairSync(on && layout.sync.crosshair);
   renderLayoutMenu();
+  paintPaneLinks();
+  refreshPanelLinks();
 }
 
 // ---------- saved layouts ----------
 // layouts.js keeps the arrangement as a plain snapshot; these read and apply it.
 
 const arrangement = () => ({
-  split: layout.split, ratio: layout.ratio, sync: { ...layout.sync },
+  split: layout.split, ratio: layout.ratio, sync: { ...layout.sync }, links: { ...layout.links },
   left: { interval: charts.left.interval }, right: { interval: charts.right.interval },
 });
 
@@ -295,6 +408,8 @@ async function arrange(snapshot) {
   const before = state.interval;
   layout.ratio = snapshot.ratio ?? 0.5;
   Object.assign(layout.sync, snapshot.sync);
+  layout.links = { left: null, right: null, ...snapshot.links };
+  paintPaneLinks();
   charts.left.interval = snapshot.left.interval;
   charts.right.interval = snapshot.right.interval;
   state.interval = charts[activePane().side].interval;
@@ -370,6 +485,7 @@ async function toggleSplit() {
     if (layout.sync.interval) charts.right.interval = state.interval;
     await showOther({ side: "right", record: charts.right });
   }
+  if (panelsOn()) linksChanged();
 }
 
 // Clicking a chart makes it the active one: the symbol bar, watchlist, details and keys follow.
@@ -382,9 +498,7 @@ onChartActivate((pane) => {
   saveCharts();
   renderSymbolBar();
   markLists();
-  renderDetails(state.home.symbol, { through: replayDay() }).then(() => {
-    if (pane === activePane()) setDetailsFundamentals(pane.fundamentals());
-  });
+  renderDetails(detailsSymbol(), { through: replayDay() }).then(() => setDetailsFundamentals(detailsPane().fundamentals()));
 });
 
 // Drag the line between the charts; double-click to split evenly.
@@ -407,6 +521,7 @@ $("split-resizer").addEventListener("pointerdown", (event) => {
   handle.addEventListener("pointermove", move);
   handle.addEventListener("pointerup", done, { once: true });
   handle.addEventListener("pointercancel", done, { once: true });
+  handle.addEventListener("lostpointercapture", done, { once: true }); // a missed pointerup
 });
 $("split-resizer").addEventListener("dblclick", () => { layout.ratio = 0.5; renderSplit(); saveCharts(); });
 
@@ -431,7 +546,7 @@ function replayMoved(day) {
   clearTimeout(replayDetails);
   replayDetails = setTimeout(() => {
     if (replayDay() !== day) return;
-    renderDetails(state.home.symbol, { through: day }).then(() => setDetailsFundamentals(activePane().fundamentals()));
+    renderDetails(detailsSymbol(), { through: day }).then(() => setDetailsFundamentals(detailsPane().fundamentals()));
   }, 300);
 }
 
@@ -441,6 +556,12 @@ function redraw({ follow = true, interval = false } = {}) {
 }
 
 function step(delta) {
+  // Another visible list can contain the same ticker but drive a different chart.
+  if (state.mode === "chart" && lastList?.getClientRects().length) {
+    if (lastList.matches(".wv")) return stepWatchlist(delta, lastList);
+    if (lastList.matches(".sx")) return stepScreener(delta, state.home.symbol, lastList);
+    if (lastList.id === "industry") return stepIndustry(delta, state.home.symbol);
+  }
   if (state.mode === "chart") return stepIndustry(delta, state.home.symbol) || stepScreener(delta, state.home.symbol) || stepWatchlist(delta);
   extra?.step(delta);
 }
@@ -535,6 +656,12 @@ document.addEventListener("keydown", (event) => {
   if (symbolSearchOpen() || intervalBoxOpen() || paletteOpen()) return;
   if (overlayKey(event)) { event.preventDefault(); return; }
 
+  if (panelsOn() && state.mode === "chart" && !practicing() && !mod && !event.altKey && !event.shiftKey &&
+      event.code === "Backslash" && !event.target.isContentEditable) {
+    event.preventDefault();
+    if (!event.repeat) toggleAllPanels();
+    return;
+  }
   if (mod && !event.altKey && event.code === "KeyZ") {
     event.preventDefault();
     return event.shiftKey ? redoLast() : undoLast();
@@ -675,7 +802,7 @@ bindLink({
 syncChartSettings();
 syncWatchlists();
 syncLayouts();
-bindLayouts({ arrangement, arrange });
+bindLayouts({ arrangement, arrange, chartMode: () => state.mode === "chart", toChart: () => setMode("chart") });
 actions.layoutCommands = layoutCommands;
 
 // The profile button at the top left: the account's initial in a circle, like
@@ -715,6 +842,7 @@ function renderProfile(me) {
     loadAlerts({ greet: true });
     renderWatchlists(); // its live columns depend on the account
     await (extra ? extra.start() : showHome());
+    await settleLayout();
   } catch (error) {
     chartMessage(`Failed to load: ${error.message}`);
   }

@@ -90,6 +90,12 @@ async def test_local_provider_is_read_only_ranked_and_session_bounded(tmp_path: 
         assert doctor["read_only"] is True
         assert doctor["latest_validated_session"] == target.isoformat()
         assert await provider.resolve_session() == target
+        stamp = await provider.session_stamp(target)
+        assert stamp[0] > 0 and stamp == await provider.session_stamp(target)
+        with sqlite3.connect(database) as writer:  # a late correction to one bar
+            writer.execute("UPDATE ohlcv SET volume=volume+1 WHERE date=? AND ticker='SPY'",
+                           (target.isoformat(),))
+        assert await provider.session_stamp(target) != stamp
         sessions = await provider.get_sessions(target - timedelta(days=2), target)
         assert sessions == [
             target - timedelta(days=2),

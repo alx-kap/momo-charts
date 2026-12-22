@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -146,6 +147,36 @@ def test_screen_endpoint() -> None:
         assert client.get("/api/screen", params={"filters": "{"}).status_code == 400
         both = client.get("/api/screen", params={"etfs": "true"}).json()
         assert both["total"] == 2 and both["universe"] == 1 and both["etfs"] == 1
+
+
+def test_the_table_is_rebuilt_when_more_of_the_day_arrives(monkeypatch) -> None:
+    class Filling(_Stocks):
+        rows = 1
+        builds = 0
+
+        async def session_stamp(self, day: date) -> tuple[int, ...]:
+            return (Filling.rows,)
+
+        async def screen_universe(self, count: int):
+            Filling.builds += 1
+            bars = _bars([50 + n for n in range(120)])
+            return [(_meta(f"S{n}"), bars) for n in range(Filling.rows)]
+
+    monkeypatch.setattr("momo_scan.web.server.SCREEN_CHECK_SECONDS", 0.02)
+    app = create_app(AppConfig(), Path("config/momo.toml"), provider_factory=Filling)
+    with TestClient(app) as client:
+        def total() -> int:
+            return client.get("/api/screen").json()["total"]
+
+        assert total() == 1
+        Filling.rows = 3
+        for _ in range(100):
+            if total() == 3:
+                break
+            time.sleep(0.02)
+        assert total() == 3
+        time.sleep(0.2)
+        assert Filling.builds == 2  # and left alone while nothing changes
 
 
 def test_any_rules_need_only_one_to_pass() -> None:

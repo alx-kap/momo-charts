@@ -164,6 +164,28 @@ def cot_update(
         raise typer.Exit(1) from error
 
 
+@app.command("split-undo")
+def split_undo(
+    ticker: Annotated[str, typer.Argument(help="The stock, as in SNDK")],
+    day: Annotated[str, typer.Argument(help="The split's date, YYYY-MM-DD")],
+    user: Annotated[str, typer.Option("--user", help="Whose alerts and drawings")] = "owner",
+    config_path: Annotated[Path, typer.Option("--config")] = Path("config/momo.toml"),
+) -> None:
+    """Put a stock's alerts and drawings back at the prices they had before a split moved them."""
+    from momo_scan import splits
+    from momo_scan.alerts import Alerts
+
+    _, storage = _settings(config_path)
+    try:
+        count = splits.undo(storage, Alerts(storage), ticker, day, user)
+    except RuntimeError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from error
+    finally:
+        storage.close()
+    typer.echo(f"Put back {count}. The server watches the alerts again within ten minutes")
+
+
 # Alex's scan, evaluation, practice, review and playbook commands (cli_private.py). The public
 # edition leaves that module out; importing it registers its commands on `app`.
 if importlib.util.find_spec("momo_scan.cli_private") is not None:

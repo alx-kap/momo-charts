@@ -34,6 +34,7 @@ from momo_scan.config import AppConfig
 from momo_scan.live import LiveHub, load_live_settings, make_provider
 from momo_scan.metrics import adr_percent, average_dollar_volume
 from momo_scan.models import Bar
+from momo_scan.sessions import EASTERN
 from momo_scan.storage import Storage
 from momo_scan.web.access import AccessDenied, Account, identify, load_accounts
 from momo_scan.web.timeframes import aggregate, daily_bars_needed, parse_interval
@@ -49,7 +50,11 @@ SETTING_KEYS = {
     "alert_prefs": 2_000,  # price alerts: line colour and style, sound
     "prefs": 20_000,  # settings kept in the browser that follow the account (store.follow)
 }
+# Edited in several windows at once: a save must name the version it changed, and is refused when
+# another window saved since (static/js/synced.js merges the two and tries again).
+MERGED_KEYS = {"watchlists", "layouts", "drawings", "screens"}
 CHART_BARS = 520
+SCREEN_CHECK_SECONDS = 60  # how often the screener's table is checked against the day's bars
 # Pictures placed on charts (the Image drawing tool), told apart by their first bytes.
 IMAGE_TYPES = {
     b"GIF87a": "gif", b"GIF89a": "gif", b"\x89PNG\r\n\x1a\n": "png", b"\xff\xd8\xff": "jpg",
@@ -214,17 +219,26 @@ def create_app(
             raise HTTPException(503, "No recent market data yet")
         return max(sessions)
 
-    async def screen_table() -> tuple[date, list[dict[str, Any]]]:
+    async def session_key(provider: Any) -> tuple[Any, ...]:
+        """The latest session and a stamp of its bars: what is worked out from them is kept
+        until this changes."""
+        latest = await latest_session(provider)
+        stamp = await provider.session_stamp(latest) if hasattr(provider, "session_stamp") else ()
+        return latest, stamp
+
+    async def screen_table(refresh: bool = False) -> tuple[date, list[dict[str, Any]]]:
         """Every stock's readings for the latest session. Building takes ~20 s, so one build
-        at a time (a second caller waits for it) and it is kept until the next session."""
+        at a time (a second caller waits for it) and it is kept until the next session, or until
+        `keep_screen_table` finds more of the day's bars (`refresh`)."""
         from momo_scan.screener import BARS_NEEDED, build_table
         from momo_scan.themes import load_taxonomy
 
         provider = state["provider"]
         async with screening:
-            latest = await latest_session(provider)
+            key = await session_key(provider)
+            latest = key[0]
             cached = state.get("screen_table")
-            if not cached or cached[0] != latest:
+            if not cached or cached[0] != latest or (refresh and state["screen_key"] != key):
                 memberships: dict[str, list[str]] = {}
                 try:
                     taxonomy = load_taxonomy(config.themes.path)
@@ -236,7 +250,26 @@ def create_app(
                 universe = await provider.screen_universe(BARS_NEEDED)
                 cached = (latest, await asyncio.to_thread(build_table, universe, memberships))
                 state["screen_table"] = cached
+                state["screen_key"] = key  # read before the build: later bars count as new
             return cached
+
+    async def keep_screen_table() -> None:
+        """Build the table at the start, so the first open of the window isn't a long wait, and
+        again once bars that arrived or were corrected since have stopped changing. Without
+        this, a table built minutes after the close kept a half-filled day until the next."""
+        seen = None
+        while True:
+            try:
+                if state.get("screen_table") is None:
+                    await screen_table()
+                else:
+                    key = await session_key(state["provider"])
+                    if key == seen and key != state["screen_key"]:
+                        await screen_table(refresh=True)
+                    seen = key
+            except Exception as error:  # the next round may do better
+                log.warning("Screener table not refreshed: %s", error)
+            await asyncio.sleep(SCREEN_CHECK_SECONDS)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> Any:
@@ -255,18 +288,28 @@ def create_app(
             state["provider_error"] = str(error)
         state["live"] = LiveHub(None)
         state["alerts"] = Alerts(state["storage"])
-        state["alert_watcher"] = AlertWatcher(state["alerts"], state["live"])
+        state["alert_watcher"] = AlertWatcher(
+            state["alerts"], state["live"], closed_session
+        )
         await state["alert_watcher"].reload()
         await use_feed(live_provider or live_feed())
         warm = None
         if hasattr(state["provider"], "screen_universe"):
-            # Build the screener's table now so the first open of the window isn't a long wait.
-            warm = asyncio.create_task(screen_table())
+            warm = asyncio.create_task(keep_screen_table())
+        keeping = None
+        if hasattr(state["provider"], "splits_since"):
+            from momo_scan.splits import SplitKeeper
+
+            keeping = asyncio.create_task(SplitKeeper(
+                state["storage"], state["provider"], state["alerts"], state["alert_watcher"],
+                state["live"],
+            ).run())
         try:
             yield
         finally:
-            if warm:
-                warm.cancel()
+            for task in (warm, keeping):
+                if task:
+                    task.cancel()
             await drop_feed()
             if bar_store is not None:
                 bar_store.close()
@@ -370,6 +413,18 @@ def create_app(
         else:
             loaded = await provider.get_ohlcv(qualified, count=1)
         return loaded[-1].c if loaded else None
+
+    async def closed_session(symbol: str) -> tuple[date, float] | None:
+        """The last archived session before today, to notice a split the next morning."""
+        provider = state.get("provider")
+        if provider is None or not hasattr(provider, "get_chart_bars"):
+            return None
+        today = state["clock"]().astimezone(EASTERN).date()
+        loaded = await provider.get_chart_bars(
+            await _qualify(provider, symbol), 1, today - timedelta(days=1))
+        if not loaded:
+            return None
+        return date.fromisoformat(str(_bar_payload(loaded[-1])["time"])[:10]), loaded[-1].c
 
     app = FastAPI(title="Momo Scan", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.add_middleware(GZipMiddleware, minimum_size=1000)  # bar payloads are ~180 KB of JSON
@@ -699,13 +754,16 @@ def create_app(
 
     # Preferences that follow the user between devices. Only known keys, so the table stays tidy.
     @app.get("/api/settings/{key}")
-    async def get_setting(key: str, request: Request) -> dict[str, Any]:
+    async def get_setting(key: str, request: Request, version: str = "") -> dict[str, Any]:
         if key not in SETTING_KEYS:
             raise HTTPException(404, f"Unknown setting {key}")
-        return {"value": storage().load_setting(key, user(request))}
+        value, current = storage().load_versioned_setting(key, user(request))
+        if version and version == current:
+            return {"unchanged": True, "version": current}
+        return {"value": value, "version": current}
 
     @app.put("/api/settings/{key}")
-    async def put_setting(key: str, request: Request) -> dict[str, bool]:
+    async def put_setting(key: str, request: Request, base: str | None = None) -> Any:
         require_header(request)
         if key not in SETTING_KEYS:
             raise HTTPException(404, f"Unknown setting {key}")
@@ -713,8 +771,15 @@ def create_app(
         if not isinstance(body, dict) or len(json.dumps(body)) > SETTING_KEYS[key]:
             limit = SETTING_KEYS[key]
             raise HTTPException(400, f"Settings must be a JSON object under {limit} bytes")
-        storage().save_setting(key, body, user(request))
-        return {"saved": True}
+        if base is None and key in MERGED_KEYS:
+            raise HTTPException(428, "this page is out of date. Reload it")
+        version = storage().save_setting(key, body, user(request), base)
+        if version is None:
+            value, current = storage().load_versioned_setting(key, user(request))
+            return JSONResponse(
+                {"detail": "Changed in another window", "value": value, "version": current}, 409
+            )
+        return {"saved": True, "version": version}
 
     # Images on charts: stored once by content under data/images, named by their hash, so the
     # drawing keeps only a short address and the same GIF placed twice is one file.
@@ -815,36 +880,36 @@ def create_app(
 
     @app.get("/api/themes")
     async def themes_view() -> dict[str, Any]:
-        """Theme strength over 1W/1M/3M; recomputed when the newest session changes."""
+        """Theme strength over 1W/1M/3M; recomputed when the newest session's bars change."""
         from momo_scan.theme_strength import theme_strength
         from momo_scan.themes import load_taxonomy
 
         provider = state.get("provider")
         if provider is None:
             raise HTTPException(503, "Market data unavailable")
-        latest = await latest_session(provider)
+        key = await session_key(provider)
         cached = state.get("themes")
-        if not cached or cached[0] != latest:
+        if not cached or cached[0] != key:
             try:
                 taxonomy = load_taxonomy(config.themes.path)
             except (OSError, ValueError) as error:  # the public edition ships no theme list
                 raise HTTPException(404, "No theme list (config/themes.json)") from error
-            cached = (latest, await theme_strength(provider, taxonomy, latest))
+            cached = (key, await theme_strength(provider, taxonomy, key[0]))
             state["themes"] = cached
         return cached[1]
 
     @app.get("/api/industries")
     async def industries_view() -> dict[str, Any]:
-        """Industry strength from the screener's table; rebuilt when the newest session changes."""
+        """Industry strength from the screener's table; rebuilt whenever that is."""
         from momo_scan.theme_strength import industry_strength
 
         provider = state.get("provider")
         if provider is None or not hasattr(provider, "screen_universe"):
             raise HTTPException(503, "Market data unavailable")
-        latest, rows = await screen_table()
+        _, rows = await screen_table()
         cached = state.get("industries")
-        if not cached or cached[0] != latest:
-            cached = (latest, industry_strength(rows))
+        if not cached or cached[0] is not rows:
+            cached = (rows, industry_strength(rows))
             state["industries"] = cached
         return cached[1]
 
@@ -979,6 +1044,25 @@ def create_app(
             storage=storage, user=user, require_header=require_header,
             require_owner=require_owner, found=found, bar_payload=_bar_payload,
         ))
+
+    @app.get("/api/data-status")
+    async def data_status() -> dict[str, Any]:
+        """How current the daily bars, fundamentals and positioning are (the status bar)."""
+        from momo_scan import cot, freshness, fundamentals
+
+        now = state["clock"]()
+        folder = Path(config.storage.database).parent
+        latest = None
+        provider = state.get("provider")
+        if provider is not None:
+            today = now.astimezone(EASTERN).date()
+            sessions = await provider.get_sessions(today - timedelta(days=20), today)
+            latest = max(sessions) if sessions else None
+        filings, calendar = await asyncio.to_thread(
+            fundamentals.updated, folder / "fundamentals.db"
+        )
+        report = await asyncio.to_thread(cot.latest_date, folder / "cot.db")
+        return freshness.status(now, latest, filings, report, calendar)
 
     @app.get("/api/health")
     async def health() -> dict[str, Any]:

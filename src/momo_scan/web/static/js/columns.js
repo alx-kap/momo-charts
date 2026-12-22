@@ -32,6 +32,7 @@ export function bindColumns(header, { width, setWidth, move, room }) {
       setWidth(start.key, width(start.key), true);
     };
     header.classList.add("resizing");
+    grip.addEventListener("lostpointercapture", stop, { once: true }); // a missed pointerup
     grip.addEventListener("pointermove", drag);
     grip.addEventListener("pointerup", stop);
     grip.addEventListener("pointercancel", stop);

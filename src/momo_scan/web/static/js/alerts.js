@@ -5,7 +5,7 @@ import { pickOption } from "./picker.js";
 import { state } from "./state.js";
 import { activePane, chartPane, onChartLoad, onChartRender, onCrosshair } from "./chart.js";
 import { onLiveAlerts } from "./live.js";
-import { drawingTool, refreshDrawingBar, selectedLevel, setDrawingAlerts } from "./drawings.js";
+import { drawingTool, pullDrawings, refreshDrawingBar, selectedLevel, setDrawingAlerts } from "./drawings.js";
 import { playAlertSound } from "./sound.js";
 import { alertPrefs, onAlertPrefs, syncAlertPrefs } from "./alertprefs.js";
 
@@ -46,8 +46,11 @@ export async function loadAlerts({ greet = false } = {}) {
     return;
   }
   changed();
-  const away = alerts.filter((alert) => !alert.seen);
-  if (greet && away.length) toast(`${away.length} alert${away.length > 1 ? "s" : ""} fired while you were away · see Alerts`, 3200);
+  const unseen = alerts.filter((alert) => !alert.seen);
+  const split = unseen.filter((alert) => alert.split_note && alert.status !== "triggered");
+  const away = unseen.filter((alert) => !split.includes(alert));
+  if (greet && split.length) toast(`${split.map((alert) => ticker(alert.symbol)).join(", ")}: alerts changed for a stock split · see Alerts`, 5000);
+  else if (greet && away.length) toast(`${away.length} alert${away.length > 1 ? "s" : ""} fired while you were away · see Alerts`, 3200);
 }
 
 function changed() {
@@ -414,6 +417,14 @@ function askToNotify() {
 }
 
 function fired(list) {
+  const splits = list.filter((event) => event.split);
+  if (splits.length) { // a split paused or moved alerts and drawings: nothing fired
+    toast(splits.map((event) => event.text).join(" · "), 6000);
+    loadAlerts();
+    pullDrawings();
+    list = list.filter((event) => !event.split);
+    if (!list.length) return;
+  }
   for (const event of list) {
     const known = alerts.some((alert) => alert.id === event.id);
     alerts = known ? alerts.map((alert) => (alert.id === event.id ? { ...alert, ...event } : alert)) : [event, ...alerts];
@@ -487,11 +498,11 @@ const stamp = (iso) => new Date(iso).toDateString() === new Date().toDateString(
 
 function row(alert) {
   const paused = alert.status === "paused", done = alert.status === "triggered";
-  const status = done ? stamp(alert.fired_at) : paused ? "Paused" : alert.repeat ? "Every" : "Once";
+  const status = done ? stamp(alert.fired_at) : alert.split_hold ? "Split?" : paused ? "Paused" : alert.repeat ? "Every" : "Once";
   const title = [
     `${ticker(alert.symbol)} ${condition(alert).toLowerCase()}`,
     done ? `Fired ${when(alert.fired_at)} at ${fmtPrice(alert.fired_price)}` : alert.repeat ? "Every time, at most every 10 minutes" : "Once",
-    alert.extended ? "Pre- and post-market too" : "", alert.drawing_id ? "On a drawn line: moves with it" : "", alert.note,
+    alert.extended ? "Pre- and post-market too" : "", alert.drawing_id ? "On a drawn line: moves with it" : "", alert.note, alert.split_note,
   ].filter(Boolean).join("\n");
   return `<div class="hw-row al-row${paused ? " paused" : ""}${done ? " done" : ""}" data-id="${alert.id}" title="${escapeHtml(title)}">` +
     `<span class="sym">${alert.seen ? "" : '<i class="al-new"></i>'}${escapeHtml(ticker(alert.symbol))}</span>` +

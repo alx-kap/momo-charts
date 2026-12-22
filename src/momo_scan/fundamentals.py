@@ -437,6 +437,20 @@ def load(
         return _load(db, symbol, cutoff, next_asof)
 
 
+def updated(path: Path) -> tuple[str | None, str | None]:
+    """When the filings and the earnings calendar were last brought up to date (ISO times), or
+    None before their first run."""
+    if not path.is_file():
+        return None, None
+    try:
+        with closing(_readonly(path)) as db:
+            filings = _get(db, "updated")
+            # Stores from before the two were kept apart have only the first.
+            return filings, _get(db, "calendar_updated") or filings
+    except sqlite3.OperationalError:  # a store from before the state table
+        return None, None
+
+
 def _headline(data: dict[str, Any]) -> dict[str, Any]:
     quarter = data["quarters"][-1] if data["quarters"] else {}
     year = data["years"][-1] if data["years"] else {}
@@ -584,6 +598,9 @@ def refresh_market(db: sqlite3.Connection, market_path: Path, today: date) -> No
                                (ticker, row["date"], row["timing"], *value.values()))
 
 
+CALENDAR_WAITS = (3, 15)  # seconds before asking Nasdaq again
+
+
 class Fetcher:
     """Sequential requests, below SEC's ten/second limit, with a bounded initial fill."""
 
@@ -595,18 +612,16 @@ class Fetcher:
         if time.monotonic() >= self.deadline:
             raise RuntimeError("Initial fill reached its 28-minute limit; rerun to resume")
 
-    def open(self, url: str, browser: bool = False) -> Any:
+    def open(self, url: str, agent: str | None = None, timeout: float = 60) -> Any:
         self.check_time()
         time.sleep(max(0, 0.15 - (time.monotonic() - self.last_request)))
         self.last_request = time.monotonic()
-        agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0" if browser \
-            else self.user_agent
-        request = urllib.request.Request(url, headers={"User-Agent": agent,
+        request = urllib.request.Request(url, headers={"User-Agent": agent or self.user_agent,
                                                        "Accept": "application/json"})
-        return urllib.request.urlopen(request, timeout=60)
+        return urllib.request.urlopen(request, timeout=timeout)
 
-    def json(self, url: str, browser: bool = False) -> Any:
-        with self.open(url, browser) as response:
+    def json(self, url: str, agent: str | None = None, timeout: float = 60) -> Any:
+        with self.open(url, agent, timeout) as response:
             return json.load(response)
 
     def text(self, url: str) -> str:
@@ -698,6 +713,19 @@ def _incremental(
     return len(pending)
 
 
+def _calendar_day(fetcher: Fetcher, day: date) -> Any:
+    """One day of Nasdaq's calendar, asked again if the line drops. Nasdaq never answers a client
+    that calls itself a browser without being one (since 2026-12-18), so this says "momo"."""
+    url = f"https://api.nasdaq.com/api/calendar/earnings?date={day.isoformat()}"
+    for wait in (*CALENDAR_WAITS, None):
+        try:
+            return fetcher.json(url, agent="momo", timeout=20)
+        except OSError:
+            if wait is None:
+                raise
+            time.sleep(wait)
+
+
 def _calendar(db: sqlite3.Connection, fetcher: Fetcher, today: date) -> None:
     day, count = today, 0
     while count < 30:
@@ -708,8 +736,7 @@ def _calendar(db: sqlite3.Connection, fetcher: Fetcher, today: date) -> None:
         key = f"calendar:{day.isoformat()}"
         if _get(db, key) == today.isoformat():
             continue
-        payload = fetcher.json(
-            f"https://api.nasdaq.com/api/calendar/earnings?date={day.isoformat()}", browser=True)
+        payload = _calendar_day(fetcher, day)
         # Only a well-formed answer may cancel dates: an empty or broken one keeps the last
         # snapshot and leaves the day to be asked again.
         data = payload.get("data") if isinstance(payload, dict) else None
@@ -795,10 +822,20 @@ def update(
             _set(db, "index_through", through.isoformat())
             _set(db, "index_checked", today.isoformat())
             db.commit()
-        _calendar(db, fetcher, today)
+        # Without the calendar the filings still go in, and the dates from the last one stay.
+        problem: Exception | None = None
+        try:
+            _calendar(db, fetcher, today)
+            _set(db, "calendar_updated", now.isoformat())
+        except (OSError, RuntimeError, ValueError) as error:
+            db.rollback()
+            problem = error
         refresh_market(db, market_path, today)
         refresh_summaries(db, today)
         _set(db, "updated", now.isoformat())
         db.commit()
         total = db.execute("SELECT COUNT(*) FROM companies WHERE quarterly=1").fetchone()[0]
+    if problem:
+        raise RuntimeError(f"filings are up to date ({count} companies), but not the earnings "
+                           f"dates: {problem}") from problem
     return f"{'filled' if initial else 'updated'} {count} companies; {total} quarterly filers"

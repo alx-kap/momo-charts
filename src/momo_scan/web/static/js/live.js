@@ -69,6 +69,7 @@ export const onLiveBars = (fn) => barListeners.push(fn); // fn(ticker, [[t, o, h
 // fn(Map ticker -> {session: "pre"|"regular"|"post", day, pct, volume}); see momo_scan/buzz.py
 export const onLiveBuzz = (fn) => buzzListeners.push(fn);
 export const liveNow = () => Boolean(status && status.state === "live");
+export const liveStatus = () => status; // the hub's { provider, state, mode, error, sign_in, ... }
 const alertListeners = [];
 export const onLiveAlerts = (fn) => alertListeners.push(fn); // fn([alert, ...]): price alerts that fired
 
@@ -207,11 +208,14 @@ function setStatus(next) {
 
 // ---------- extended hours ----------
 
+// Made once: building a formatter is slow, and every quote asks the session.
+const eastern = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", hourCycle: "h23", weekday: "short",
+});
+
 function easternNow() {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", hourCycle: "h23", weekday: "short",
-  }).formatToParts(serverNow()).map((part) => [part.type, part.value]));
+  const parts = Object.fromEntries(eastern.formatToParts(serverNow()).map((part) => [part.type, part.value]));
   const day = `${parts.year}-${parts.month}-${parts.day}`;
   // Holidays trade like weekends (not at all); half days close at 1 p.m.
   return { ...parts, day, open: isSession(day), close: closeMinute(day), minutes: (Number(parts.hour) % 24) * 60 + Number(parts.minute) };

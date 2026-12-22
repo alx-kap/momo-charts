@@ -86,6 +86,7 @@ function chartItems(event, pane) {
       },
     },
     "-",
+    actions.paneLinkItem?.(pane),
     { label: "Reset chart view", icon: ICONS.reset, hint: "⌥R", run: () => pane.resetView() },
     { label: "Log scale", checked: scale.log, keep: true, hint: "⌥L", run: () => changeSettings((s) => { s.scale.log = !s.scale.log; }) },
     { label: "Invert scale", checked: scale.invert, keep: true, hint: "⌥I", run: () => changeSettings((s) => { s.scale.invert = !s.scale.invert; }) },

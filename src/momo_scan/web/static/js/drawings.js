@@ -1,4 +1,6 @@
 import { $, api, escapeHtml, fmtPrice, store, ticker, toast } from "./util.js";
+import { savedDoc } from "./saved.js";
+import { equal, merge3 } from "./synced.js";
 import { activePane, onChartActivate, onChartLoad, onChartRender, scheduleCallouts } from "./chart.js";
 import { floatingCard, FLOAT_GRIP } from "./dialog.js";
 import { swatch } from "./colorpicker.js";
@@ -27,7 +29,24 @@ const SIZES = [10, 12, 14, 16, 20, 24, 32, 48];
 const UNIT_DAYS = { D: 1, W: 5, M: 21 };
 const DAY = 86400000;
 
-let saved = { version: 1, symbols: {}, ...store.get("drawings", {}) };
+const doc = savedDoc("drawings", {
+  label: "drawings", delay: 600,
+  normalise: (value) => ({ version: 1, symbols: {}, ...value }),
+  item: (_, mine) => mine, // a drawing moved in two windows is where this one put it
+  busy: () => Boolean(drag || pending || editing),
+  changed: (before) => {
+    // Undo puts a whole chart's drawings back: its steps get the other window's changes too.
+    const then = key ? before.symbols[key] || [] : null;
+    if (then && !equal(then, list())) {
+      const rebase = (step) => JSON.stringify(merge3(then, JSON.parse(step), list(), (_, mine) => mine) || []);
+      history.undo = history.undo.map(rebase);
+      history.redo = history.redo.map(rebase);
+    }
+    if (selected && !find(selected)) selected = null;
+    if (layer) render();
+  },
+});
+const saved = doc.value; // changed in place, by this window and by others' saves
 // One layer per chart (split view has two). Drawings are kept per ticker, so two charts of the
 // same symbol show the same ones. Placing, selecting and dragging happen in one chart at a time:
 // `layer` is that chart's (the one last pointed at, or the active one).
@@ -585,7 +604,6 @@ function replaceList(items) {
   else scratch = layer.scratch = items; // the renderer reads the layer's copy
 }
 
-let saveTimer = 0;
 function persist() {
   render();
   if (!key) return;
@@ -594,15 +612,7 @@ function persist() {
   if (alertHooks) alertHooks.saved(key, list());
 }
 
-function sync() {
-  saved.savedAt = new Date().toISOString();
-  store.set("drawings", saved);
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    api("/api/settings/drawings", { method: "PUT", body: JSON.stringify(saved) })
-      .catch((error) => toast(`Couldn't save drawings: ${error.message}`));
-  }, 600);
-}
+const sync = () => doc.save();
 
 const stored = (point) => ({ t: point.t, p: point.p });
 
@@ -676,6 +686,7 @@ function duplicate(item) {
   const ctx = chartContext();
   const copy = JSON.parse(JSON.stringify(item));
   delete copy.locked;
+  delete copy.at;
   copy.id = `d${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
   for (const end of ["p1", "p2"]) {
     if (!copy[end]) continue;
@@ -769,7 +780,7 @@ function editPosition(item, event) {
     }
     if (JSON.stringify(points) !== JSON.stringify({ p1: item.p1, ...(item.p2 ? { p2: item.p2 } : {}) })) {
       remember();
-      Object.assign(item, points);
+      Object.assign(item, points, { at: Date.now() });
       persist();
     }
     finish();
@@ -949,6 +960,7 @@ function onPointerUp(event) {
   if (drag.moved) {
     history.undo.push(drag.before);
     history.redo = [];
+    drag.item.at = Date.now(); // when it was placed: splits.py moves what predates a split
     persist();
   }
   drag = null;
@@ -1068,16 +1080,7 @@ onChartLoad(({ pane, symbol, anonymous }) => {
 onChartRender((pane) => { if (layers.has(pane)) render(pane); });
 onChartActivate((pane) => work(layerFor(pane)));
 
-export async function syncDrawings() {
-  try {
-    const { value } = await api("/api/settings/drawings");
-    if (!value) return;
-    if ((value.savedAt || "") <= (saved.savedAt || "")) return;
-    saved = { version: 1, symbols: {}, ...value };
-    store.set("drawings", saved);
-    render();
-  } catch {}
-}
+export const pullDrawings = () => doc.pull();
 
 export function bindDrawings() {
   const bar = $("draw-toolbar");
@@ -1101,5 +1104,5 @@ export function bindDrawings() {
     event.preventDefault();
     addImage(source);
   });
-  syncDrawings();
+  doc.pull();
 }

@@ -15,6 +15,9 @@ What it does:
 - A screener over every US-listed stock (returns and return ranks, ADR, dollar and relative
   volume, moving averages, highs and lows, earnings, growth), with starter scans and a live
   intraday mode.
+- Panels workspace (beta, off by default): dock, tab, fold and float several watchlists,
+  screeners, stock details, the industry list and alerts, linked to charts by colour.
+- An optional desktop app for Mac and Windows (unsigned) that can run momo by itself.
 - Industry strength, CFTC Commitments of Traders positioning, and server-side price alerts.
 - Its own daily-bar database: symbols from Nasdaq's directory, history from Schwab, updated
   after each close with split detection. Fundamentals from SEC EDGAR.

@@ -1,18 +1,18 @@
 import { escapeHtml } from "./util.js";
 
 // A styled dropdown in place of the browser's <select>. Grouped lists get a search box.
-//   pickOption(anchor, { groups: [{ label?, items: [{ value, label, hint? }] }], current?, search? })
+//   pickOption(anchor, { groups: [{ label?, items: [{ value, label, hint? }] }], current?, search?, placeholder? })
 // resolves to the chosen value, or null if dismissed. Typing filters; ↑ ↓ Enter and Esc work.
 let open = null;
 
-export function pickOption(anchor, { groups, current, search = false }) {
+export function pickOption(anchor, { groups, current, search = false, placeholder = "Search filters…" }) {
   open?.close(null);
   return new Promise((resolve) => {
     const title = anchor.getAttribute("title");  // a tooltip would sit on top of the menu
     anchor.removeAttribute("title");
     const menu = document.createElement("div");
     menu.className = "pick-menu";
-    menu.innerHTML = (search ? `<input class="pick-search" type="text" placeholder="Search filters…" spellcheck="false" autocomplete="off">` : "") +
+    menu.innerHTML = (search ? `<input class="pick-search" type="text" placeholder="${escapeHtml(placeholder)}" spellcheck="false" autocomplete="off">` : "") +
       `<div class="pick-list"></div>`;
     const list = menu.querySelector(".pick-list");
     const input = menu.querySelector(".pick-search");
@@ -35,7 +35,7 @@ export function pickOption(anchor, { groups, current, search = false }) {
         (group.label ? `<div class="pick-group">${escapeHtml(group.label)}</div>` : "") +
         group.items.map((item) => `<button type="button" class="pick-item${item.value === current ? " on" : ""}${flat[cursor] === item ? " cur" : ""}" data-value="${escapeHtml(String(item.value))}">${
           escapeHtml(item.label)}${item.hint ? `<small>${escapeHtml(item.hint)}</small>` : ""}</button>`).join("")).join("")
-        : `<div class="pick-empty">No filter matches “${escapeHtml(query)}”</div>`;
+        : `<div class="pick-empty">Nothing matches “${escapeHtml(query)}”</div>`;
       list.querySelector(".cur")?.scrollIntoView({ block: "nearest" });
       return flat;
     };

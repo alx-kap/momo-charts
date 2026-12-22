@@ -100,10 +100,12 @@ class Profile {
     this.S.savedAt = new Date().toISOString();
     store.set(this.key, this.S);
     clearTimeout(this.saveTimer);
-    this.saveTimer = setTimeout(() => {
-      api(`/api/settings/${this.key}`, { method: "PUT", body: JSON.stringify(this.S) })
-        .catch((error) => toast(`Couldn't save chart settings: ${error.message}`));
-    }, 500);
+    this.saveTimer = setTimeout(() => this.send(), 500);
+  }
+
+  send() {
+    api(`/api/settings/${this.key}`, { method: "PUT", body: JSON.stringify(this.S) })
+      .catch((error) => toast(`Couldn't save chart settings: ${error.message}`));
   }
 
   // `what` tells the chart how much to redo: "style" restyles, "series" rebuilds indicators.
@@ -158,7 +160,8 @@ class Profile {
         if (store.get(this.key, null)) this.persist();
         return;
       }
-      if ((value.savedAt || "") <= (this.S.savedAt || "")) return;
+      if ((value.savedAt || "") < (this.S.savedAt || "")) return this.send(); // a save that never arrived
+      if (value.savedAt === this.S.savedAt) return;
       this.replace(merge(defaultSettings(), value));
       store.set(this.key, this.S);
       for (const fn of this.listeners) fn("series");
@@ -505,6 +508,7 @@ function bindDrag() {
     };
     card.addEventListener("pointermove", move);
     card.addEventListener("pointerup", up);
+    card.addEventListener("lostpointercapture", up, { once: true }); // a missed pointerup
   });
 }
 

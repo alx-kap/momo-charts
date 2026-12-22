@@ -72,6 +72,7 @@ function bindWindow() {
     };
     head.addEventListener("pointermove", drag);
     head.addEventListener("pointerup", stop);
+    head.addEventListener("lostpointercapture", stop, { once: true }); // a missed pointerup
     head.addEventListener("pointercancel", stop);
   });
   let settle = 0;

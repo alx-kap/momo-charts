@@ -281,6 +281,7 @@ class FakeFetcher:
         self.calls: list[str] = []
         self.calendar = fixture("calendar.json")
         self.index = ""
+        self.offline = False
         self.archives = {}
         for kind, name in (("facts", "companyfacts.json"), ("submissions", "submissions.json")):
             path = tmp_path / f"{kind}.zip"
@@ -295,13 +296,15 @@ class FakeFetcher:
                     }))
             self.archives[kind] = path
 
-    def json(self, url: str, browser: bool = False) -> Any:
+    def json(self, url: str, agent: str | None = None, timeout: float = 60) -> Any:
         self.calls.append(url)
         if url == f.TICKERS:
             return {"0": {"ticker": "NVDA", "cik_str": 123},
                     "1": {"ticker": "TSM", "cik_str": 456}}
         if "nasdaq" in url:
-            assert browser
+            assert agent == "momo"  # Nasdaq hangs on a pretend browser
+            if self.offline:
+                raise TimeoutError("The read operation timed out")
             return self.calendar
         if "/submissions/" in url:
             return fixture("submissions.json")
@@ -391,6 +394,27 @@ def test_malformed_calendar_keeps_dates_and_is_asked_again(tmp_path: Path) -> No
     fetcher.calendar = fixture("calendar.json")
     f.update(path, market, datetime(2024, 8, 3, 17, tzinfo=UTC), fetcher=fetcher)
     assert any("calendar/earnings" in call for call in fetcher.calls)
+
+
+def test_filings_go_in_while_the_calendar_is_down(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(f, "CALENDAR_WAITS", (0,))
+    path, market = tmp_path / "fundamentals.db", tmp_path / "absent.db"
+    fetcher = FakeFetcher(tmp_path)
+    first = datetime(2024, 8, 2, 16, tzinfo=UTC)
+    f.update(path, market, first, fetcher=fetcher)
+    fetcher.offline = True
+    fetcher.calls.clear()
+    fetcher.index = "123|Fixture|10-Q|2024-08-02|edgar/data/123/new-filing.txt\n"
+    later = datetime(2024, 8, 3, 16, tzinfo=UTC)
+    with pytest.raises(RuntimeError, match="1 companies.*not the earnings dates"):
+        f.update(path, market, later, fetcher=fetcher)
+    assert sum("nasdaq" in call for call in fetcher.calls) == 2  # asked again once, then left
+    assert f.updated(path) == (later.isoformat(), first.isoformat())
+    assert f.summaries(path)["NVDA"]["asof"] == "2024-08-03"
+    assert f.summaries(path)["NVDA"]["next_earnings"]["date"] == "2024-08-05"
+    fetcher.offline = False
+    f.update(path, market, later, fetcher=fetcher)
+    assert f.updated(path) == (later.isoformat(), later.isoformat())
 
 
 def test_deadline_stops_bulk_before_request() -> None:

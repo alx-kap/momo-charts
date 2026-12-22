@@ -6,7 +6,13 @@ section to its version, and the section becomes the release's notes on GitHub.
 Changes to momo itself (charts, lists, keys) reach the app from its server without a new
 version; this file is for the app around it.
 
-## Unreleased
+## 0.1.7 · 2026-12-21
+
+### What's new
+- With momo running **On this computer**, this version brings its newest charts: smoother panning
+  and zooming, an overview of every industry, and the **Panels workspace (beta)**, where you
+  dock, tab and float your lists, screeners and stock details. Turn it on from the round button
+  at the top left.
 
 ### Changed
 - The tab menu and link panel match momo's new glass menus.

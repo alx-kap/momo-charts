@@ -41,7 +41,7 @@ function render() {
   $("ip").innerHTML = `<div class="ip-head"><b title="${escapeHtml(def.name)}">${escapeHtml(def.label(ind.params))}</b>` +
     `<button class="icon" data-eye="1" title="${ind.visible ? "Hide" : "Show"}">${ind.visible ? "◉" : "○"}</button>` +
     `<button class="icon" data-close="1" title="Close (Esc)" aria-label="Close">×</button></div>` +
-    inputs + colors + width + row("Value in legend", `<input type="checkbox" data-value="1" ${ind.hideValue ? "" : "checked"}>`) +
+    inputs + colors + width + row("Value in legend", `<input type="checkbox" class="switch" data-value="1" ${ind.hideValue ? "" : "checked"}>`) +
     `<div class="ip-h">Show on</div>${timeframes(ind)}` +
     `<button class="ip-remove" data-remove="1">Remove</button>`;
 }

@@ -70,6 +70,23 @@ async def test_watcher_fires_once_on_a_cross_and_tells_the_account(tmp_path: Pat
     storage.close()
 
 
+async def test_a_repeating_alert_keeps_firing_after_the_close(tmp_path: Path) -> None:
+    now = [EVENING]
+    alerts = Alerts(Storage(str(tmp_path / "momo.db")))
+    hub = LiveHub(FakeProvider())
+    watcher = AlertWatcher(alerts, hub, clock=lambda: now[0])
+    alerts.add("owner", symbol="NVDA", price=100.0, direction="up", repeat=True, extended=True)
+    await watcher.reload()
+    client = hub.attach("owner")
+    fired = 0
+    for minute in range(0, 45, 5):  # a cross every five minutes; the quote's time stays 4 p.m.
+        now[0] = EVENING + minute * 60
+        for trade in (99.0, 101.0):
+            watcher.check(quote("NVDA", 98.0, OPEN + 6 * 3600, trade=trade))
+        fired += len(hub.drain(client).get("alerts", []))
+    assert fired == 5  # at most every ten minutes
+
+
 def test_alerts_api(fixture_path: Path, tmp_path: Path) -> None:
     config = AppConfig()
     config.storage.database = str(tmp_path / "data" / "momo.db")

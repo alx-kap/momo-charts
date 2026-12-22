@@ -11,9 +11,13 @@ Why those windows: Schwab's history of the latest day or two starts at 7:00 (old
 to 4:00 and the overnight session), so pre-market before 7:00 can't be compared like for like.
 The 16:00 5-minute bar holds the closing auction, so it counts towards the regular session.
 
-Outside the sessions (overnight, weekends) the last session day's final Buzz shows. Symbols get
-their history once at background priority; after that the stream's finished minute bars keep
-the store current, so a watched list costs no further requests.
+Hours come from the exchange calendar: on a 1 p.m. close the regular session ends at 13:05 and
+post-market starts there, each measured against the same time into a full day's session. Half
+days themselves are left out of the usual: their quiet afternoon would drag it down.
+
+Outside the sessions (overnight, weekends, holidays) the last session day's final Buzz shows.
+Symbols get their history once at background priority; after that the stream's finished minute
+bars keep the store current, so a watched list costs no further requests.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from typing import Any
 
 from momo_scan.intraday import IntradayService, Row, aggregate
 from momo_scan.live.base import MARKET_TZ
+from momo_scan.sessions import early_close, is_session, session_minutes
 
 log = logging.getLogger(__name__)
 
@@ -35,8 +40,9 @@ MIN_DAYS = 5  # fewer than this and there's no usual to speak of
 HISTORY_DAYS = 35  # calendar days read for the usual: 20 sessions plus holidays
 SLOT = 5  # minutes per step of the usual
 FIRST = 7 * 60  # the store's slots run 7:00-20:00 ET
-SESSIONS = (("pre", 7 * 60, 9 * 60 + 30), ("regular", 9 * 60 + 30, 16 * 60 + 5),
-            ("post", 16 * 60 + 5, 20 * 60))
+LAST = 20 * 60
+AUCTION = 5  # the closing auction prints in the 5 minutes after the close
+Session = tuple[str, int, int]  # its name, and first and last minute of the ET day
 REFRESH_SECONDS = 15.0
 REFETCH_SECONDS = 300.0  # a symbol the stream doesn't keep current is topped up this often
 MAX_FETCHES = 20  # history fetches queued at once
@@ -47,11 +53,21 @@ def _minute(t: int) -> tuple[date, int]:
     return local.date(), local.hour * 60 + local.minute
 
 
-def session_at(minute: int) -> tuple[str, int, int] | None:
-    for session in SESSIONS:
-        if session[1] <= minute < session[2]:
-            return session
-    return None
+def sessions_on(day: date) -> tuple[Session, ...]:
+    """The day's sessions by the exchange's hours; none when the market is shut."""
+    hours = session_minutes(day)
+    if hours is None:
+        return ()
+    opens, ends = hours[0], hours[1] + AUCTION
+    return ("pre", FIRST, opens), ("regular", opens, ends), ("post", ends, LAST)
+
+
+def session_at(day: date, minute: int) -> Session | None:
+    return next((s for s in sessions_on(day) if s[1] <= minute < s[2]), None)
+
+
+def _slots(session: Session) -> slice:
+    return slice((session[1] - FIRST) // SLOT, (session[2] - FIRST) // SLOT)
 
 
 def day_slots(rows: list[Row]) -> dict[date, list[float]]:
@@ -59,25 +75,24 @@ def day_slots(rows: list[Row]) -> dict[date, list[float]]:
     days: dict[date, list[float]] = {}
     for row in aggregate(rows, SLOT):
         day, minute = _minute(row[0])
-        if FIRST <= minute < SESSIONS[-1][2]:
-            slots = days.setdefault(day, [0.0] * ((SESSIONS[-1][2] - FIRST) // SLOT))
+        if FIRST <= minute < LAST:
+            slots = days.setdefault(day, [0.0] * ((LAST - FIRST) // SLOT))
             slots[(minute - FIRST) // SLOT] += row[5]
     return days
 
 
-def usual(
-    days: dict[date, list[float]], before: date, session: tuple[str, int, int]
-) -> list[float]:
-    """Average cumulative volume at each 5-minute mark of the session, over the last LOOKBACK
+def usual(days: dict[date, list[float]], before: date, name: str) -> list[float]:
+    """Average cumulative volume at each 5-minute mark of a session, over the last LOOKBACK full
     days before `before` that traded in the regular session. Empty without MIN_DAYS of them."""
-    past = [day for day in sorted(days) if day < before and _traded(days[day])][-LOOKBACK:]
+    past = [day for day in sorted(days)
+            if day < before and not early_close(day) and _traded(day, days[day])][-LOOKBACK:]
     if len(past) < MIN_DAYS:
         return []
-    first, last = (session[1] - FIRST) // SLOT, (session[2] - FIRST) // SLOT
-    marks = [0.0] * (last - first)
+    window = next(_slots(s) for s in sessions_on(past[0]) if s[0] == name)
+    marks = [0.0] * (window.stop - window.start)
     for day in past:
         total = 0.0
-        for i, volume in enumerate(days[day][first:last]):
+        for i, volume in enumerate(days[day][window]):
             total += volume
             marks[i] += total
     return [mark / len(past) for mark in marks]
@@ -176,18 +191,18 @@ class BuzzService:
         # Finished minutes only, with a minute's grace for the stream's bar to arrive.
         cutoff = now - now % 60 - 60
         today, minute = _minute(cutoff)
-        weekday = datetime.fromtimestamp(cutoff, MARKET_TZ).weekday() < 5
-        current = session_at(minute) if weekday else None
+        current = session_at(today, minute)
         days = dict(self._past(symbol, today))
         rows = self.intraday.session_rows(symbol, _at(today, 0))
         days.update(day_slots([row for row in rows if row[0] < cutoff]))
         if current is not None:
             day, session, elapsed = today, current, minute - current[1]
         else:  # between sessions: the last session day's final Buzz
-            traded = [d for d in days if d <= today and _traded(days[d])]
+            traded = [d for d in days if d <= today and _traded(d, days[d])]
             if not traded:
                 return None
-            day, session = max(traded), SESSIONS[1]
+            day = max(traded)
+            session = sessions_on(day)[1]
             elapsed = session[2] - session[1]
         if elapsed < 1:
             return None
@@ -195,8 +210,7 @@ class BuzzService:
         base = usual_at(marks, elapsed) if marks else 0.0
         if base <= 0:
             return None
-        slots = days.get(day, [])
-        volume = sum(slots[(session[1] - FIRST) // SLOT:(session[2] - FIRST) // SLOT])
+        volume = sum(days.get(day, [])[_slots(session)])
         return {"session": session[0], "day": day.isoformat(),
                 "pct": round((volume / base - 1) * 100, 1), "volume": volume}
 
@@ -212,14 +226,14 @@ class BuzzService:
         return cached[1]
 
     def _usual_for(
-        self, symbol: str, days: dict[date, list[float]], day: date, session: tuple[str, int, int]
+        self, symbol: str, days: dict[date, list[float]], day: date, session: Session
     ) -> list[float]:
         """The usual, worked out once per symbol, day and session (again if history grows)."""
         known = sum(1 for d in days if d < day)
         key = (symbol, day, session[0])
         cached = self._usual.get(key)
         if cached is None or cached[0] != known:
-            cached = self._usual[key] = (known, usual(days, day, session))
+            cached = self._usual[key] = (known, usual(days, day, session[0]))
         return cached[1]
 
 
@@ -228,7 +242,6 @@ def _at(day: date, minute: int) -> int:
     return int(datetime.combine(day, datetime.min.time(), MARKET_TZ).timestamp()) + minute * 60
 
 
-def _traded(slots: list[float]) -> bool:
-    """Whether a day had regular-session volume (not a weekend's overnight trading)."""
-    regular = SESSIONS[1]
-    return any(slots[(regular[1] - FIRST) // SLOT:(regular[2] - FIRST) // SLOT])
+def _traded(day: date, slots: list[float]) -> bool:
+    """Whether a day had regular-session volume (not a weekend's or holiday's overnight trades)."""
+    return is_session(day) and any(slots[_slots(sessions_on(day)[1])])

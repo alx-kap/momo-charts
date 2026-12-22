@@ -122,8 +122,9 @@ export async function api(path, options = {}) {
   });
   if (!response.ok) {
     let detail = response.statusText;
-    try { detail = (await response.json()).detail || detail; } catch {}
-    throw new Error(detail);
+    let data = null;
+    try { data = await response.json(); detail = data.detail || detail; } catch {}
+    throw Object.assign(new Error(detail), { status: response.status, data });
   }
   return response.json();
 }

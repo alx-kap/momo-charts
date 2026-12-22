@@ -46,6 +46,8 @@ function merge(target, source) {
 
 // Axis tags as Lightweight Charts paints them: the colour made opaque (a see-through line still
 // gets a solid tag), with black or white text by its brightness.
+// Detached, so setting its font never makes the page recompute styles (a canvas in the page
+// does, and mid-frame that can cost a layout).
 const probe = document.createElement("canvas").getContext("2d");
 const tagColors = new Map();
 function tagColor(color) {
@@ -60,6 +62,22 @@ function tagColor(color) {
   colors = { bg: `rgb(${r}, ${g}, ${b})`, fg: 0.199 * r + 0.687 * g + 0.114 * b > 160 ? "black" : "white" };
   tagColors.set(color, colors);
   return colors;
+}
+
+// One frame loop for every chart. A chart told to move inside another's frame (a linked or split
+// chart following a pan, a crosshair echoed across) paints in that same frame instead of the
+// next. A chart asking again after it has painted waits for the next frame.
+const queued = new Set();
+let frameId = 0;
+function flushFrame() {
+  frameId = 0;
+  const painted = new Set();
+  for (;;) {
+    const next = [...queued].filter((chart) => !painted.has(chart));
+    if (!next.length) break;
+    for (const chart of next) { painted.add(chart); chart.render(); }
+  }
+  if (queued.size) frameId = requestAnimationFrame(flushFrame);
 }
 
 class Pane {
@@ -113,7 +131,6 @@ export class Chart {
     this.timesDirty = false;
     this.layoutDirty = true;
     this.sizeDirty = true; // the container's size is read again only after a resize
-    this.frame = 0;
     this.dirty = true; // the bars need repainting, not just the crosshair
     this.axisW = 0;
     this.plotW = 0;
@@ -121,6 +138,8 @@ export class Chart {
     this.width = 0;
     this.height = 0;
     this.cross = null; // { x, pane, y } from the pointer, or { index, pane, price, series } set by code
+    this.crossNews = null; // the pointer's crosshair, told to subscribers once a frame: { p, zone, e }
+    this.rect = null; // the container's place on the page, read at most once a frame
     this.drag = null;
     this.touches = new Map(); // pointerId -> point, for pinch zoom
     this.pinch = null;
@@ -142,7 +161,6 @@ export class Chart {
     // Repaint inside the observer, before the browser paints: waiting a frame shows the old
     // picture stretched to the new size (a stutter when a side panel opens or closes).
     this.observer = new ResizeObserver(() => {
-      if (this.frame) cancelAnimationFrame(this.frame);
       this.layoutDirty = this.dirty = this.sizeDirty = true;
       this.render();
     });
@@ -197,7 +215,8 @@ export class Chart {
   }
 
   schedule() {
-    if (!this.frame) this.frame = requestAnimationFrame(() => this.render());
+    queued.add(this);
+    if (!frameId) frameId = requestAnimationFrame(flushFrame);
   }
 
   // Bring the time axis, sizes and price ranges up to date before anything reads coordinates.
@@ -268,7 +287,7 @@ export class Chart {
 
   // The price axis is as wide as its widest label.
   measureAxis() {
-    const ctx = this.ctx;
+    const ctx = probe;
     ctx.font = this.font();
     const fs = this.o.layout.fontSize;
     let widest = ctx.measureText("0000.00").width;
@@ -315,7 +334,7 @@ export class Chart {
   // then tells the page's overlays (legends, drawings, earnings) in the same frame, so they never
   // trail the bars.
   render() {
-    this.frame = 0;
+    queued.delete(this);
     this._ensure();
     const dpr = window.devicePixelRatio || 1;
     const w = Math.round(this.width * dpr), h = Math.round(this.height * dpr);
@@ -329,6 +348,9 @@ export class Chart {
       this.paintCrosshair(dpr);
     }
     this.emitChanges();
+    const news = this.crossNews;
+    this.crossNews = null;
+    if (news) this.emitCross(this.crossParam(news.p, news.zone, news.e));
     if (painted) for (const fn of this.subs.paint) fn();
   }
 
@@ -614,9 +636,14 @@ export class Chart {
     el.addEventListener("dblclick", (e) => this.onDoubleClick(e));
   }
 
+  // Reading the container's place forces a layout if the page changed since the last frame (a
+  // legend rewritten): once a frame at most, not once per wheel or pointer event.
   point(e) {
-    const rect = this.el.getBoundingClientRect();
-    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    if (!this.rect) {
+      this.rect = this.el.getBoundingClientRect();
+      requestAnimationFrame(() => { this.rect = null; });
+    }
+    return { x: e.clientX - this.rect.left, y: e.clientY - this.rect.top };
   }
 
   zone({ x, y }) {
@@ -797,11 +824,13 @@ export class Chart {
 
   // ---------- crosshair ----------
 
+  // Subscribers (the legend) hear of it in the frame, after the bars moved: once a frame, however
+  // many events arrive, and no DOM writes between events.
   pointerCross(p, zone, e) {
     if (zone.kind !== "plot") return this.setCross(null);
     this.cross = { x: p.x, pane: zone.pane, y: zone.y };
+    this.crossNews = { p, zone, e };
     this.schedule();
-    this.emitCross(this.crossParam(p, zone, e));
   }
 
   crossParam(p, zone, e) {
@@ -813,6 +842,7 @@ export class Chart {
   setCross(at) {
     const had = this.cross;
     this.cross = at;
+    this.crossNews = null;
     this.schedule();
     if (!at && had) this.emitCross({ point: undefined, logical: undefined, time: undefined, seriesData: new Map() });
   }
@@ -958,6 +988,7 @@ export class Chart {
         if (!s || index == null) return;
         const pane = chart.panes_.indexOf(s.pane);
         chart.cross = { index, pane, price, series: s };
+        chart.crossNews = null;
         chart.schedule();
         const y = s.scale.coordinate(price);
         chart.emitCross({ point: { x: chart.time.x(index), y }, logical: index, time: chart.time.times[index], paneIndex: pane, seriesData: new Map() });
@@ -974,7 +1005,7 @@ export class Chart {
       resize() { chart._changed(); },
       remove() {
         chart.observer.disconnect();
-        cancelAnimationFrame(chart.frame);
+        queued.delete(chart);
         chart.canvas.remove();
         chart.top.remove();
       },

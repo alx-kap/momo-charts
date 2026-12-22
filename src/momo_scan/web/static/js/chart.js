@@ -113,7 +113,7 @@ function createPane(root, { side, owner, settings, info = true }) {
   let currentBars = []; // the bars shown so far (fewer during a replay)
   let realBars = []; // the bars as loaded; Bar Replay may swap the last one shown for a part-period
   let lastData = null; // the loaded series' payload
-  let replayInfo = null; // Bar Replay: the daily series through the replay day (ADR, $ volume)
+  let replayInfo = null; // Bar Replay: the daily series through the replay day (market cap, ADR, $ volume)
   let volumeAvg = [];
   let benchmark = { key: null, bars: [] };
   let replayBenchmark = null; // Bar Replay: SPY with its unfinished period cut to the replay day
@@ -584,7 +584,7 @@ function createPane(root, { side, owner, settings, info = true }) {
     const color = change >= 0 ? up() : down();
     const ohlc = [
       `<span class="ohlc" style="color:${color}">`,
-      `<b>O</b>${fmtPrice(bar.open)} <b>H</b>${fmtPrice(bar.high)} <b>L</b>${fmtPrice(bar.low)} <b>C</b>${fmtPrice(bar.close)} `,
+      `<span class="ohl-range"><b>O</b>${fmtPrice(bar.open)} <b>H</b>${fmtPrice(bar.high)} <b>L</b>${fmtPrice(bar.low)} </span><b>C</b>${fmtPrice(bar.close)} `,
       `${change >= 0 ? "+" : ""}${fmtPrice(change)} (${fmtPct((change / prev) * 100)})</span>`,
     ];
     const ext = extNow();
@@ -594,7 +594,7 @@ function createPane(root, { side, owner, settings, info = true }) {
     const parts = view.anonymous ? [`<span class="sym">Practice setup</span>`, ...ohlc] : [
       `<span class="sym">${chartInfo.ticker}</span>`,
       chartInfo.company ? `<span class="co"> · ${escapeHtml(chartInfo.company)}</span>` : "",
-      ` · ${currentRequest.interval} · ${chartInfo.exchange || ""}`,
+      ` · ${currentRequest.interval}<span class="lg-exchange"> · ${chartInfo.exchange || ""}</span>`,
       ...ohlc,
     ];
     const title = parts.join("");
@@ -608,10 +608,11 @@ function createPane(root, { side, owner, settings, info = true }) {
     const volLegend = el["pane-legends"].querySelector(".vol-values");
     if (volLegend) {
       const avg = volumeAvg[i];
-      volLegend.innerHTML =
+      const html =
         `${S.volume.dollar ? "$ Vol" : "Vol"} <span style="color:${bar.close >= bar.open ? S.volume.up : S.volume.down}">${fmtVol(vol(bar))}</span>` +
         (S.volume.average ? ` <span class="muted">· ${S.volume.ema ? "EMA" : "SMA"} ${S.volume.period}</span> ${fmtVol(avg)}` +
           (avg ? ` <span class="muted">· RVOL</span> ${(vol(bar) / avg).toFixed(2)}x` : "") : "");
+      if (volLegend.html !== html) volLegend.innerHTML = volLegend.html = html; // the bar under the pointer may not have changed
     }
   }
 
@@ -937,7 +938,7 @@ function createPane(root, { side, owner, settings, info = true }) {
     const industry = (card && card.industry) || data.industry || "—";
     el["info-table"].innerHTML = [
       "<span>Market Cap</span><span>ADR %</span><span>Avg Daily $ Vol</span><span>Ind. Grp</span>",
-      `<span>${view.anonymous ? "hidden" : fmtBig(data.market_cap)}</span><span>${adr == null ? "—" : adr.toFixed(2) + "%"}</span>`,
+      `<span>${view.anonymous ? "hidden" : fmtBig(daily?.market_cap)}</span><span>${adr == null ? "—" : adr.toFixed(2) + "%"}</span>`,
       `<span>${fmtBig(adv, "$")}</span><span>${escapeHtml(industry)}</span>`,
     ].join("");
   }
@@ -1407,7 +1408,7 @@ function createPane(root, { side, owner, settings, info = true }) {
     return true;
   }
 
-  // Earnings, ADR and $ volume as of the replay day, fetched once the day stops moving.
+  // Earnings, market cap, ADR and $ volume as of the replay day, fetched once the day stops moving.
   let replayRefresh = null;
   let replaySeq = 0;
   function refreshReplay(symbol, day, delay = 300) {
